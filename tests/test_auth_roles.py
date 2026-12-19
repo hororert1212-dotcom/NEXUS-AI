@@ -87,3 +87,45 @@ async def test_admin_sees_only_tickets(session, user_factory, settings):
         require(support, settings, Permission.VIEW_FINANCE)
     with pytest.raises(PermissionDenied):
         require(support, settings, Permission.MANAGE_USERS)
+
+
+async def test_get_or_create_user_recovers_from_race(
+    session, monkeypatch, tg_user_factory
+):
+    """Гонка регистрации: параллельный update уже вставил строку.
+
+    Рестарт бота → aiogram обрабатывает накопленные апдейты одновременно:
+    два потока видят «пользователя нет» и об начинают вставку. Второй
+    получает IntegrityError (UNIQUE users.telegram_id) — функция должна
+    вернуть существующего пользователя, а не уронить обработчик.
+    """
+    from app.database.repositories import users as users_repo
+
+    tg_user = tg_user_factory(user_id=777001)
+
+    # «Другой поток» уже создал пользователя и закоммитил
+    created_user, was_created = await users_repo.get_or_create_user(
+        session, tg_user
+    )
+    await session.commit()
+    assert was_created is True
+    # убираем из identity map — чтобы конфликт дал настоящий
+    # INSERT-UNIQUE из БД, а не предупреждение SQLAlchemy
+    session.expunge(created_user)
+
+    # Имитируем устаревшее чтение: первый get() не видит строку
+    real_get = session.get
+    calls = {"n": 0}
+
+    async def stale_get(entity, ident, *args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return None  # «проглядели» — вставка уже закоммичена
+        return await real_get(entity, ident, *args, **kwargs)
+
+    monkeypatch.setattr(session, "get", stale_get)
+
+    user, was_created = await users_repo.get_or_create_user(session, tg_user)
+    assert was_created is False
+    assert user.telegram_id == 777001
+    assert user.first_name == created_user.first_name

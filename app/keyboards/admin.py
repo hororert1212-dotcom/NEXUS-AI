@@ -169,9 +169,10 @@ def api_list_kb(providers: list[tuple[int, str, str]], page: int, total_pages: i
         nav.append(("➡️", f"a:api:p:{page + 1}"))
     for text, data in nav:
         b.button(text=text, callback_data=data)
+    b.button(text="🧪 Проверить все", callback_data="a:api_all")
     b.button(text="➕ Добавить подключение", callback_data="a:api_add")
     b.button(text="⬅️ К панели", callback_data="a:dash")
-    b.adjust(1, 1, 2, 1, 1)
+    b.adjust(1, 1, 2, 1, 1, 1)
     return b.as_markup()
 
 

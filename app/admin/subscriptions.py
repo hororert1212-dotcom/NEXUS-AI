@@ -65,7 +65,7 @@ async def _stats_text(
         + ", ".join(f"{p.upper()}={c}" for p, c in by_plan.items()),
         "",
         "<b>Активные подписки</b>",
-        + [
+        *[
             f"• {plan.upper()}: {cnt}"
             for plan, cnt in sorted(active.items())
         ],

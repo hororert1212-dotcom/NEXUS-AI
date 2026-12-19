@@ -123,3 +123,20 @@ async def test_format_time_left():
     assert subs_service.format_time_left(now - timedelta(hours=1), now) == "истекла"
     left = subs_service.format_time_left(now + timedelta(days=2, hours=3), now)
     assert "2 д" in left and "3 ч" in left
+
+
+async def test_stats_text_renders_all_periods(session, user_factory):
+    """_stats_text не падает ни на одном периоде.
+
+    Регрессия: из-за «+ [» вместо «*[» клик по «Статистика подписок»
+    в админке ронял TypeError: bad operand type for unary +: 'list'.
+    """
+    from app.admin.subscriptions import PERIODS, _stats_text
+
+    await user_factory(user_id=1001)  # есть кого считать
+
+    for period in [*PERIODS, "unknown-period"]:
+        text = await _stats_text(session, period)
+        assert "Статистика подписок" in text
+        assert "Активные подписки" in text
+        assert "Конверсия" in text
