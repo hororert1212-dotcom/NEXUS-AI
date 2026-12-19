@@ -11,7 +11,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from app.ai import capabilities, history, pricing, registry, router
 from app.ai.providers.base import (
@@ -93,6 +93,7 @@ async def handle_text(
     preferred_slug: Optional[str] = None,
     max_tokens: Optional[int] = None,
     max_user_text: int = MAX_USER_TEXT,
+    on_reserved: Optional[Callable[[str, Decimal], None]] = None,
 ) -> ChatOutcome:
     """Полный цикл текстового AI-запроса."""
     text = (text or "").strip()
@@ -178,6 +179,9 @@ async def handle_text(
             await credits_service.refund(session, user.telegram_id, reserved_credits, "лимит запросов")
         await session.commit()
         return ChatOutcome(ok=False, error_kind="request_quota", user_error="⚡ Лимит запросов исчерпан на 5 часов.")
+
+    if on_reserved is not None:
+        on_reserved(model.display_name, reserved_credits)
 
     # Запрос к провайдеру
     import time
@@ -313,6 +317,7 @@ async def handle_vision(
     *,
     category: str = "photo",
     max_tokens: Optional[int] = None,
+    on_reserved: Optional[Callable[[str, Decimal], None]] = None,
 ) -> ChatOutcome:
     """Анализ изображения мультимодальной моделью."""
     prompt = (prompt or "").strip() or "Опиши изображение подробно."
@@ -374,6 +379,9 @@ async def handle_vision(
             await credits_service.refund(session, user.telegram_id, reserved_credits, "лимит запросов")
         await session.commit()
         return ChatOutcome(ok=False, error_kind="request_quota", user_error="⚡ Лимит запросов исчерпан на 5 часов.")
+
+    if on_reserved is not None:
+        on_reserved(model.display_name, reserved_credits)
 
     import time
 

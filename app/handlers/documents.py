@@ -19,6 +19,7 @@ from app.services import chat_service
 from app.states import DocAskStates
 from app.utils import files as files_utils
 from app.utils.text import split_message
+from app.utils.request_progress import run_with_progress
 
 if TYPE_CHECKING:  # pragma: no cover
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -82,14 +83,12 @@ async def _run_doc_action(
         await target.chat.typing()
     except Exception:  # noqa: BLE001
         pass
-    outcome = await chat_service.handle_text(
-        session,
-        user,
-        settings,
-        context,
-        kind="doc",
-        category=category,
-        max_user_text=settings.max_doc_chars + 500,
+    outcome = await run_with_progress(
+        target,
+        lambda on_reserved: chat_service.handle_text(
+            session, user, settings, context, kind="doc", category=category,
+            max_user_text=settings.max_doc_chars + 500, on_reserved=on_reserved,
+        ),
     )
     if not outcome.ok:
         await target.answer(outcome.user_error or "Ошибка обработки документа.")
@@ -158,14 +157,12 @@ async def on_document(
         context = (
             f"Вот содержимое файла «{filename}»:\n\n---\n{text}\n---\n\n{caption}"
         )
-        outcome = await chat_service.handle_text(
-            session,
-            user,
-            settings,
-            context,
-            kind="doc",
-            category="docs",
-            max_user_text=settings.max_doc_chars + 500,
+        outcome = await run_with_progress(
+            message,
+            lambda on_reserved: chat_service.handle_text(
+                session, user, settings, context, kind="doc", category="docs",
+                max_user_text=settings.max_doc_chars + 500, on_reserved=on_reserved,
+            ),
         )
         if not outcome.ok:
             await message.answer(outcome.user_error or "Ошибка.")

@@ -18,6 +18,7 @@ from app.services import chat_service
 from app.states import PhotoAskStates
 from app.utils.files import FileTooLarge, image_to_base64
 from app.utils.text import split_message
+from app.utils.request_progress import run_with_progress
 
 if TYPE_CHECKING:  # pragma: no cover
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -92,13 +93,12 @@ async def _run_vision(
         await target.chat.typing()
     except Exception:  # noqa: BLE001
         pass
-    outcome = await chat_service.handle_vision(
-        session,
-        user,
-        settings,
-        image_b64=item["b64"],
-        mime=item["mime"],
-        prompt=prompt,
+    outcome = await run_with_progress(
+        target,
+        lambda on_reserved: chat_service.handle_vision(
+            session, user, settings, image_b64=item["b64"], mime=item["mime"],
+            prompt=prompt, on_reserved=on_reserved,
+        ),
     )
     if not outcome.ok:
         await target.answer(outcome.user_error or "Ошибка анализа.")

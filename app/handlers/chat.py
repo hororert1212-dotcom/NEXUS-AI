@@ -18,6 +18,7 @@ from app.database.models import User
 from app.keyboards.user import chat_kb, dialogs_list_kb, length_kb, models_list_kb
 from app.services import chat_service
 from app.utils.text import split_message
+from app.utils.request_progress import run_with_progress
 
 if TYPE_CHECKING:  # pragma: no cover
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -171,13 +172,13 @@ async def handle_text_message(
     except Exception:  # noqa: BLE001
         pass
 
-    outcome = await chat_service.handle_text(
-        session,
-        user,
-        settings,
-        text,
-        preferred_slug=await _current_model(session, user),
-        max_tokens=max_tokens,
+    preferred = await _current_model(session, user)
+    outcome = await run_with_progress(
+        message,
+        lambda on_reserved: chat_service.handle_text(
+            session, user, settings, text, preferred_slug=preferred,
+            max_tokens=max_tokens, on_reserved=on_reserved,
+        ),
     )
     await _send_ai_answer(message, outcome, user)
 
@@ -420,13 +421,15 @@ async def cb_regen(
 
     await callback.answer("Повторяю генерацию…")
     length = _user_length.get(user.telegram_id, "medium")
-    outcome = await chat_service.handle_text(
-        session,
-        user,
-        settings,
-        last_user.content,
-        preferred_slug=await _current_model(session, user),
-        max_tokens=LENGTH_TOKENS.get(length, settings.ai_default_max_tokens),
+    preferred = await _current_model(session, user)
+    outcome = await run_with_progress(
+        callback.message,
+        lambda on_reserved: chat_service.handle_text(
+            session, user, settings, last_user.content,
+            preferred_slug=preferred,
+            max_tokens=LENGTH_TOKENS.get(length, settings.ai_default_max_tokens),
+            on_reserved=on_reserved,
+        ),
     )
     if not outcome.ok:
         await callback.message.answer(outcome.user_error or "Ошибка.")
