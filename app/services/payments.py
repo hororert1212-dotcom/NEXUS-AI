@@ -75,6 +75,37 @@ def build_invoice(
     }
 
 
+# Курс задаётся владельцем приложения: NC — внутренние кредиты, не токены API.
+NC_PER_STAR = 1000
+MAX_CREDIT_STARS = 10000
+
+
+def build_credit_invoice(user_id: int, stars: int, rate: int = NC_PER_STAR) -> dict:
+    from aiogram.types import LabeledPrice
+    if not 1 <= stars <= MAX_CREDIT_STARS or not 1 <= rate <= 1_000_000:
+        raise PaymentError("Сумма должна быть от 1 до 10000 Stars")
+    return {
+        "title": "Пополнение AI-кредитов NEXUS",
+        "description": f"{stars * rate} NC для AI-запросов",
+        "payload": f"nc:{user_id}:{stars}:{rate}",
+        "currency": "XTR",
+        "prices": [LabeledPrice(label="AI-кредиты NC", amount=stars)],
+    }
+
+
+def parse_credit_payload(payload: str) -> tuple[int, int, int]:
+    parts = (payload or "").split(":")
+    try:
+        if len(parts) != 4 or parts[0] != "nc":
+            raise ValueError
+        user_id, stars, rate = int(parts[1]), int(parts[2]), int(parts[3])
+        if user_id <= 0 or not 1 <= stars <= MAX_CREDIT_STARS or not 1 <= rate <= 1_000_000:
+            raise ValueError
+        return user_id, stars, rate
+    except ValueError as exc:
+        raise PaymentError("Некорректные данные пополнения") from exc
+
+
 def parse_payload(payload: str) -> tuple[str, int]:
     """Разбирает payload вида sub:{plan}:{user_id}."""
     parts = (payload or "").split(":")
@@ -103,6 +134,17 @@ async def validate_precheckout(
 
     if not await settings_service.payments_enabled(session):
         raise PaymentError("Платежи временно отключены")
+
+    if pre_checkout_query.invoice_payload.startswith("nc:"):
+        owner_id, stars, rate = parse_credit_payload(pre_checkout_query.invoice_payload)
+        current = int(await settings_service.get_str(session, "nc_per_star", str(NC_PER_STAR)))
+        if rate != current:
+            raise PaymentError("Курс изменился; создайте новый счёт")
+        if owner_id != user.telegram_id or pre_checkout_query.total_amount != stars:
+            raise PaymentError("Данные счёта не совпадают")
+        if (pre_checkout_query.currency or "").upper() != "XTR":
+            raise PaymentError("Неверная валюта")
+        return
 
     plan, owner_id = parse_payload(pre_checkout_query.invoice_payload)
     if owner_id != user.telegram_id:
@@ -134,6 +176,9 @@ async def process_successful_payment(
 
     settings = settings or get_settings()
     charge_id = payment.telegram_payment_charge_id
+
+    if (payment.invoice_payload or "").startswith("nc:"):
+        return await process_credit_payment(session, user, payment)
 
     try:
         plan, owner_id = parse_payload(payment.invoice_payload)
@@ -230,3 +275,37 @@ async def process_successful_payment(
         f"Подписка {plan.upper()} активирована до {sub.expires_at:%d.%m.%Y %H:%M} UTC",
         payment_row,
     )
+
+
+async def process_credit_payment(session: "AsyncSession", user: User, payment) -> PaymentOutcome:
+    """Пополнение NC — начисление и статус платежа в одной транзакции."""
+    from decimal import Decimal
+    from app.database.repositories import payments as repo
+    from app.services import credits as credit_service
+    try:
+        owner_id, stars, rate = parse_credit_payload(payment.invoice_payload)
+    except PaymentError as exc:
+        return PaymentOutcome("rejected", "credits", str(exc))
+    if owner_id != user.telegram_id or payment.total_amount != stars or (payment.currency or "").upper() != "XTR":
+        return PaymentOutcome("rejected", "credits", "Данные пополнения не совпадают — обратитесь в /paysupport")
+    row, created = await repo.create_payment(session, user.telegram_id, payment.telegram_payment_charge_id,
+                                              payment.invoice_payload, stars, "credits")
+    if not created:
+        if row.user_id != user.telegram_id or row.invoice_payload != payment.invoice_payload:
+            return PaymentOutcome("rejected", "credits", "Данные платежа не совпадают")
+        # Повтор не начисляет баланс второй раз; ожидающие платежи — для ручной проверки.
+        return PaymentOutcome("duplicate" if row.status == PaymentStatus.COMPLETED.value else "pending",
+                              "credits", "Пополнение уже обрабатывается", row)
+    try:
+        async with session.begin_nested():
+            await credit_service.accrue(session, user.telegram_id, Decimal(stars * rate),
+                                         reason=f"Пополнение за {stars} Stars")
+            row.status = PaymentStatus.COMPLETED.value
+        await session.commit()
+    except Exception:
+        logger.exception("Ошибка пополнения NC")
+        row.status = PaymentStatus.PENDING_ACTIVATION.value
+        row.note = "Не удалось начислить NC — требуется ручная проверка"
+        await session.commit()
+        return PaymentOutcome("pending", "credits", "Пополнение задержалось; обратитесь в /paysupport", row)
+    return PaymentOutcome("activated", "credits", f"Начислено {stars * rate} NC", row)

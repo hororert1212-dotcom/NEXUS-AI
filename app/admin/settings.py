@@ -51,7 +51,8 @@ async def _screen(
         f"💳 Платежи Stars: {'вкл' if payments else 'выкл'}\n"
         f"🎁 Пробный TRIAL (акция): {'вкл' if promo else 'выкл'}\n"
         f"💵 Бюджет: {daily} $/день · {monthly} $/мес\n"
-        f"💱 Курс Stars→USD: {rate}\n\n"
+        f"💱 Курс Stars→USD: {rate}\n"
+        f"🪙 За 1 ⭐: {await settings_service.get_str(session, 'nc_per_star', '1000')} NC\n\n"
         "Значения сохраняются в БД и имеют приоритет над .env."
     )
     await admin_edit(callback, text, settings_admin_kb(payments, promo))
@@ -72,7 +73,7 @@ async def cb_settings(
     await _screen(callback, session, user, settings)
 
 
-@router.callback_query(F.data == "a:set_payments")
+@router.callback_query(F.data.in_({"a:set_payments", "a:payments_off", "a:payments_on"}))
 async def cb_set_payments(
     callback: CallbackQuery,
     session: "AsyncSession",
@@ -85,12 +86,14 @@ async def cb_set_payments(
     ):
         return
     current = await settings_service.payments_enabled(session)
+    action = getattr(callback, "data", None)
+    desired = False if action == "a:payments_off" else True if action == "a:payments_on" else not current
     await settings_service.set_value(
-        session, "payments_enabled", not current, updated_by=user.telegram_id
+        session, "payments_enabled", desired, updated_by=user.telegram_id
     )
     await log_action(
         session, user, settings, "setting_change", "settings",
-        "payments_enabled", f"value={not current}",
+        "payments_enabled", f"value={desired}",
     )
     await session.commit()
     await _screen(callback, session, user, settings)
@@ -248,3 +251,32 @@ async def on_rate_value(
         f"✅ Курс сохранён: 1 ⭐ = {value} $",
         reply_markup=back_to_dashboard(),
     )
+
+
+@router.callback_query(F.data == "a:set_nc_rate")
+async def cb_nc_rate(callback: CallbackQuery, user: User, settings: Settings, state: FSMContext) -> None:
+    if await ensure_admin(callback, user, settings, Permission.MANAGE_SETTINGS) is None:
+        return
+    await state.set_state(AdminStates.nc_rate)
+    await callback.answer()
+    await callback.message.answer("Введите число NC за 1 ⭐ (от 1 до 1000000). Отмена: /cancel")
+
+
+@router.message(AdminStates.nc_rate, F.text)
+async def on_nc_rate(message: Message, session: "AsyncSession", user: User, settings: Settings, state: FSMContext) -> None:
+    if not has_permission(user, settings, Permission.MANAGE_SETTINGS):
+        await state.clear()
+        await message.answer("⛔ Нет прав")
+        return
+    try:
+        value = int((message.text or "").strip())
+        if not 1 <= value <= 1_000_000:
+            raise ValueError
+    except ValueError:
+        await message.answer("Введите целое число от 1 до 1000000.")
+        return
+    await settings_service.set_value(session, "nc_per_star", value, updated_by=user.telegram_id)
+    await log_action(session, user, settings, "setting_change", "settings", "nc_per_star", str(value))
+    await session.commit()
+    await state.clear()
+    await message.answer(f"✅ Курс: 1 ⭐ = {value} NC. Старые неоплаченные счета нужно создать заново.")

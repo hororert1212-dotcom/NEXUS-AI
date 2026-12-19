@@ -17,6 +17,7 @@ def main_menu(user: User, settings, trial_available: bool = False) -> InlineKeyb
     b.button(text="📄 Документы", callback_data="m:docs")
     b.button(text="📁 История", callback_data="m:history")
     b.button(text="👤 Профиль и подписка", callback_data="m:account")
+    b.button(text="🎟 Ввести промокод", callback_data="s:promo")
     b.button(text="🛟 Поддержка", callback_data="m:support")
     b.button(text="⚙️ Настройки", callback_data="m:settings")
     if has_permission(user, settings, Permission.VIEW_ADMIN):

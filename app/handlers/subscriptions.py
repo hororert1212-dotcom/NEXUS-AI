@@ -320,3 +320,35 @@ async def on_promo_code(
         f"{promo.duration_hours} ч!"
         + (f"\n🪙 Начислено {promo.credits} NC." if promo.credits else "")
     )
+
+
+@router.callback_query(F.data == "s:buy_credits")
+async def cb_buy_credits(callback: CallbackQuery, session: "AsyncSession", state: FSMContext) -> None:
+    from app.states import CreditPurchaseStates
+    if not await settings_service.payments_enabled(session):
+        await callback.answer("Платежи отключены", show_alert=True)
+        return
+    rate = await settings_service.get_str(session, "nc_per_star", "1000")
+    await state.set_state(CreditPurchaseStates.amount)
+    await callback.answer()
+    await callback.message.answer(f"🪙 Введите сумму от 1 до 10000 ⭐. Курс: 1 ⭐ = {rate} NC. Отмена: /cancel")
+
+
+from app.states import CreditPurchaseStates
+
+
+@router.message(CreditPurchaseStates.amount, F.text)
+async def on_credit_amount(message: Message, session: "AsyncSession", user: User, state: FSMContext) -> None:
+    from app.services.payments import build_credit_invoice, PaymentError
+    if not await settings_service.payments_enabled(session):
+        await state.clear()
+        await message.answer("Платежи отключены.")
+        return
+    try:
+        rate = int(await settings_service.get_str(session, "nc_per_star", "1000"))
+        invoice = build_credit_invoice(user.telegram_id, int((message.text or "").strip()), rate)
+    except (ValueError, PaymentError):
+        await message.answer("Введите целую сумму от 1 до 10000 ⭐.")
+        return
+    await state.clear()
+    await message.answer_invoice(**invoice)

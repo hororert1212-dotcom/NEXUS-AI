@@ -53,6 +53,7 @@ def subscriptions_kb(
     b.button(text="📋 Сравнить тарифы", callback_data="s:plans")
     if trial_available:
         b.button(text="🎁 TRIAL — 9 ⭐ (7 дней)", callback_data="s:buy:trial")
+    b.button(text="🪙 Купить NC от 1 ⭐", callback_data="s:buy_credits")
     b.button(text="💎 PREMIUM — покупка", callback_data="s:buy:premium")
     b.button(text="👑 PRO — покупка", callback_data="s:buy:pro")
     if promo_active:

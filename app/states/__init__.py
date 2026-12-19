@@ -29,6 +29,10 @@ class PromoStates(StatesGroup):
     waiting_code = State()
 
 
+class CreditPurchaseStates(StatesGroup):
+    amount = State()
+
+
 class AdminStates(StatesGroup):
     """Административные формы."""
     user_search = State()
@@ -42,6 +46,8 @@ class AdminStates(StatesGroup):
     promo_credits = State()
     promo_uses = State()
     rate_value = State()
+    request_quota = State()
+    nc_rate = State()
     provider_name = State()
     provider_base_url = State()
     provider_key = State()

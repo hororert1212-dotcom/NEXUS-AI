@@ -168,6 +168,18 @@ async def handle_text(
             ),
         )
 
+    # Квоты считают попытки вызова провайдера, включая ошибки API.
+    from app.services import request_quotas
+    try:
+        await request_quotas.reserve(session, provider.id, user.telegram_id, owner=(plan == "owner"))
+        await session.commit()
+    except request_quotas.QuotaExceeded:
+        await limits_service.refund(session, user.telegram_id, category)
+        if reserved_credits > 0:
+            await credits_service.refund(session, user.telegram_id, reserved_credits, "лимит запросов")
+        await session.commit()
+        return ChatOutcome(ok=False, error_kind="request_quota", user_error="⚡ Лимит запросов исчерпан на 5 часов.")
+
     # Запрос к провайдеру
     import time
 
@@ -346,6 +358,17 @@ async def handle_vision(
                 user_error="🪙 Недостаточно AI-кредитов для анализа фото.",
             )
         await session.commit()
+
+    from app.services import request_quotas
+    try:
+        await request_quotas.reserve(session, provider.id, user.telegram_id, owner=(plan == "owner"))
+        await session.commit()
+    except request_quotas.QuotaExceeded:
+        await limits_service.refund(session, user.telegram_id, category)
+        if reserved_credits > 0:
+            await credits_service.refund(session, user.telegram_id, reserved_credits, "лимит запросов")
+        await session.commit()
+        return ChatOutcome(ok=False, error_kind="request_quota", user_error="⚡ Лимит запросов исчерпан на 5 часов.")
 
     import time
 

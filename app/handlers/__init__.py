@@ -26,6 +26,7 @@ def setup_routers() -> Router:
         monitoring,
         providers,
         promos,
+        requests as admin_requests,
         settings as admin_settings,
         security,
         support as admin_support,
@@ -59,4 +60,5 @@ def setup_routers() -> Router:
     root.include_router(security.router)
     root.include_router(promos.router)
     root.include_router(admin_settings.router)
+    root.include_router(admin_requests.router)
     return root

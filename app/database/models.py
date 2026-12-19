@@ -633,3 +633,11 @@ class PromoRedemption(Base):
     code: Mapped[str] = mapped_column(String(32), nullable=False)
     subscription_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class RequestQuota(Base):
+    """Счётчик попыток запросов за пятичасовой период."""
+    __tablename__ = "request_quotas"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    period_end: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
