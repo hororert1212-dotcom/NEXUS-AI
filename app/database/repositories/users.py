@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Optional
 
 from sqlalchemy import String, func, or_, select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.permissions import Role
 from app.database.models import Plan, User
@@ -49,7 +50,17 @@ async def get_or_create_user(
         last_active_at=datetime.utcnow(),
     )
     session.add(user)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError:
+        # Гонка: параллельный update (aiogram обрабатывает апдейты
+        # одновременно, особенно при рестарте с накопленной очередью)
+        # уже успел вставить этого пользователя. Возвращаем существующего.
+        await session.rollback()
+        existing = await session.get(User, tg_user.id)
+        if existing is None:
+            raise
+        return existing, False
     return user, True
 
 

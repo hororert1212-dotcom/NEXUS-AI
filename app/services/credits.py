@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Optional
 from sqlalchemy import select, update
 
 from app.config import Settings, get_settings
+from app.core.permissions import Role
 from app.database.models import CreditTransaction, TxKind, User
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -88,6 +89,10 @@ async def reserve(
     user = await session.get(User, user_id)
     if user is None:
         raise InsufficientCredits(needed=amount, balance=Decimal("0"))
+    if user.role == Role.OWNER.value:
+        # OWNER unlimited: резерв не создаётся, баланс не расходуется
+        # и не может уйти в минус (спецификация: план владельца — без лимитов).
+        return Decimal("0")
     if Decimal(user.credits) < amount:
         raise InsufficientCredits(needed=amount, balance=Decimal(user.credits))
     await _add_tx(session, user, -amount, TxKind.RESERVE.value, reason)

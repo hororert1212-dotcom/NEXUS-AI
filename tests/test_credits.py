@@ -97,3 +97,26 @@ def test_estimate_credits_math(settings):
         price_in=Decimal("0"), price_out=Decimal("0"),
     )
     assert free == Decimal("0")
+
+
+async def test_owner_reserve_is_unlimited(session, user_factory, settings):
+    """OWNER unlimited: резерв не расходует кредиты и не падает при 0 NC.
+
+    Спецификация: план OWNER без ограничений — раньше владелец с 0 NC
+    получал «Недостаточно AI-кредитов» на платной модели (баг).
+    """
+    owner = await user_factory(user_id=settings.owner_id, credits="0")
+
+    got = await credits_service.reserve(
+        session, owner.telegram_id, Decimal("123.45"), reason="тест"
+    )
+
+    assert got == Decimal("0")  # ничего не зарезервировано
+    assert await credits_service.balance(session, owner.telegram_id) == Decimal("0")
+
+
+async def test_non_owner_still_blocked_without_credits(session, user_factory):
+    """Контроль: обычный пользователь без NC по-прежнему получает отказ."""
+    user = await user_factory(user_id=771, credits="0")
+    with pytest.raises(credits_service.InsufficientCredits):
+        await credits_service.reserve(session, user.telegram_id, Decimal("10"))

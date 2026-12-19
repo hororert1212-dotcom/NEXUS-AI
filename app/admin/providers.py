@@ -61,6 +61,23 @@ async def cb_api(
         )
         return
 
+    # a:api_all — проверить все подключения разом
+    if parts[1] == "api_all":
+        await callback.answer("Проверяю все подключения…")
+        results = await registry.healthcheck_all(session, settings)
+        await session.commit()
+        marks = {"ok": "✅", "error": "❌", "unconfigured": "⚪"}
+        lines = [
+            f"{marks.get(status, '❓')} {name}: {err or 'работает'}"
+            for name, status, err in results
+        ]
+        await callback.message.answer(
+            "🧪 <b>Проверка подключений</b>\n"
+            + ("\n".join(lines) if lines else "Нет включённых подключений.")
+        )
+        await _show_list(callback, session, user, settings, 0)
+        return
+
     # a:api или a:api:p:<page> — список
     if parts[1] == "p" or (len(parts) == 2 and parts[1] in {"api"}):
         page = 0
