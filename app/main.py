@@ -31,7 +31,7 @@ async def on_startup(bot: Bot, settings: Settings, dispatcher: Dispatcher) -> No
 
     # Уведомление владельцу: запуск / перезапуск
     from app.services import notifications
-    from app.services.settings_service import get_raw
+    from app.services.settings_service import get_raw, payments_enabled
 
     async with create_session() as session:
         startup_seen = await get_raw(session, "startup_seen")
@@ -43,7 +43,7 @@ async def on_startup(bot: Bot, settings: Settings, dispatcher: Dispatcher) -> No
         text += (
             f"\nВерсия: прототип этапа 1"
             f"\nAI-ключи: {'настроены' if settings.is_configured else 'НЕ настроены'}"
-            f"\nПлатежи: {'включены' if settings.payments_enabled else 'выключены'}"
+            f"\nПлатежи: {'включены' if await payments_enabled(session) else 'выключены'}"
         )
         await notifications.notify_owner(bot, text, session=session)
 

@@ -99,14 +99,16 @@ async def validate_precheckout(
     """Проверка PreCheckoutQuery: сумма, валюта, назначение, владелец счёта."""
     settings = settings or get_settings()
 
-    if not settings.payments_enabled:
+    from app.services import settings_service
+
+    if not await settings_service.payments_enabled(session):
         raise PaymentError("Платежи временно отключены")
 
     plan, owner_id = parse_payload(pre_checkout_query.invoice_payload)
     if owner_id != user.telegram_id:
         raise PaymentError("Счёт принадлежит другому пользователю")
 
-    total = sum(p.amount for p in (pre_checkout_query.invoice.prices or []))
+    total = pre_checkout_query.total_amount
     expected = settings.price_stars_for(plan)
     if total != expected:
         raise PaymentError(f"Неверная сумма: ожидалось {expected} Stars")
@@ -114,7 +116,9 @@ async def validate_precheckout(
     if (pre_checkout_query.currency or "").upper() != "XTR":
         raise PaymentError("Неверная валюта")
 
-    # Правила покупки TRIAL
+    # Правила покупки TRIAL проверяются также для ранее выставленных счетов.
+    if plan == Plan.TRIAL.value and not await settings_service.trial_promo_enabled(session):
+        raise PaymentError("TRIAL-акция отключена")
     if plan == Plan.TRIAL.value and not subs_service.trial_eligible(user, settings):
         raise PaymentError("Пробная подписка уже использована")
 
@@ -151,6 +155,17 @@ async def process_successful_payment(
         plan=plan,
         status=PaymentStatus.PENDING.value,
     )
+    if not created and (payment_row.user_id != user.telegram_id or
+                        payment_row.invoice_payload != payment.invoice_payload or
+                        payment_row.amount_stars != payment.total_amount):
+        return PaymentOutcome("rejected", plan, "Данные платежа не совпадают — обратитесь в поддержку")
+    if not created and payment_row.status == PaymentStatus.FAILED.value:
+        return PaymentOutcome("needs_refund", plan, "Платёж требует возврата", payment_row)
+    if (payment.currency or "").upper() != "XTR" or payment.total_amount <= 0:
+        payment_row.status = PaymentStatus.FAILED.value
+        payment_row.note = "Неверная валюта или сумма; требуется проверка и возврат"
+        await session.commit()
+        return PaymentOutcome("needs_refund", plan, "Неверная валюта или сумма", payment_row)
     if not created and payment_row.status == PaymentStatus.COMPLETED.value:
         await session.commit()
         return PaymentOutcome(
@@ -172,15 +187,17 @@ async def process_successful_payment(
 
     # Проверка правил (например, повтор TRIAL)
     try:
-        sub = await subs_service.activate(
-            session,
-            user.telegram_id,
-            plan,
-            subs_service.plan_duration(settings, plan),
-            SubSource.PURCHASE.value,
-            charge_id=charge_id,
-            amount_stars=payment.total_amount,
-        )
+        # Ошибка активации не должна оставить частично выданные кредиты.
+        async with session.begin_nested():
+            sub = await subs_service.activate(
+                session,
+                user.telegram_id,
+                plan,
+                subs_service.plan_duration(settings, plan),
+                SubSource.PURCHASE.value,
+                charge_id=charge_id,
+                amount_stars=payment.total_amount,
+            )
     except subs_service.TrialAlreadyUsed:
         payment_row.status = PaymentStatus.FAILED.value
         payment_row.note = "TRIAL уже использован"

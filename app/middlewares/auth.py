@@ -46,7 +46,8 @@ class AuthMiddleware(BaseMiddleware):
                     user.role = Role.OWNER.value
 
             # Проверка блокировки
-            if user.blocked_until is not None and user.blocked_until > datetime.utcnow():
+            if (user.blocked_until is not None and user.blocked_until > datetime.utcnow()
+                and not (isinstance(event, Message) and event.successful_payment is not None)):
                 until = user.blocked_until.strftime("%d.%m.%Y %H:%M")
                 text = (
                     f"⛔ Вы заблокированы до {until} UTC."
@@ -81,6 +82,6 @@ class AuthMiddleware(BaseMiddleware):
             elif isinstance(event, Message):
                 await event.answer(text)
             elif isinstance(event, PreCheckoutQuery):
-                await event.answer(error_message=text[:200])
+                await event.answer(ok=False, error_message=text[:200])
         except Exception:  # noqa: BLE001
             logger.warning("Не удалось ответить на событие блокировки")

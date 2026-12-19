@@ -174,3 +174,43 @@ async def cb_limits(
     from app.handlers.profile import show_limits
 
     await show_limits(callback, session, user, settings)
+
+
+@router.callback_query(F.data.in_({"m:generate", "m:account", "m:photo", "m:docs"}))
+async def cb_section(callback: CallbackQuery) -> None:
+    """Компактные разделы и инструкции для отправки файлов."""
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+    data = callback.data
+    b = InlineKeyboardBuilder()
+    if data == "m:generate":
+        text = "🎨 <b>Генерации</b>\n\nИнтеграции пока в разработке."
+        for title, target in (("🎨 Изображения", "m:gen_photo"), ("🎬 Видео", "m:video"),
+                              ("🎵 Музыка", "m:music"), ("🔊 Звуки", "m:sounds"),
+                              ("🧊 3D", "m:s3d"), ("🎙 Голос", "m:voice")):
+            b.button(text=title, callback_data=target)
+    elif data == "m:account":
+        text = "👤 <b>Профиль и подписка</b>"
+        for title, target in (("👤 Профиль", "m:profile"), ("💎 Подписки и промокод", "m:subs"),
+                              ("⚡ Лимиты", "m:limits")):
+            b.button(text=title, callback_data=target)
+    elif data == "m:photo":
+        text = "📷 <b>Анализ фото</b>\n\nОтправьте фотографию в этот чат. Для анализа нужна доступная модель с поддержкой изображений."
+    else:
+        text = "📄 <b>Документы</b>\n\nОтправьте файл в этот чат: PDF, DOCX, TXT, CSV, XLSX, JSON или исходный код."
+    b.button(text="🏠 Главное меню", callback_data="m:menu")
+    b.adjust(1)
+    await callback.message.edit_text(text, reply_markup=b.as_markup())
+    await callback.answer()
+
+
+@router.callback_query(F.data == "m:models")
+async def cb_legacy_models(callback: CallbackQuery, session: "AsyncSession", user: User, settings: Settings) -> None:
+    from app.handlers.chat import _show_models
+    await _show_models(callback, session, user, settings, page=0)
+
+
+@router.message(Command("cancel"))
+async def cmd_cancel(message: Message, state) -> None:
+    await state.clear()
+    await message.answer("Действие отменено. Откройте меню командой /start.")

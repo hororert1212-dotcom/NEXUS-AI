@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery
 from app.config import Settings
 from app.core.permissions import Permission
 from app.database.models import User
-from app.keyboards.admin import dashboard_kb, preview_kb
+from app.keyboards.admin import dashboard_kb, preview_kb, group_kb
 from app.admin.common import admin_edit, ensure_admin, log_action
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -112,6 +112,100 @@ async def cb_dashboard(
         return
     text = await dashboard_text(session, settings)
     await admin_edit(callback, text, dashboard_kb())
+
+
+# ------------------------------------------------- групповые подменю панели
+
+
+@router.callback_query(F.data == "a:money")
+async def cb_group_money(
+    callback: CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+) -> None:
+    """💰 Финансы и акции."""
+    if await ensure_admin(callback, user, settings, Permission.VIEW_ADMIN) is None:
+        return
+    await admin_edit(
+        callback,
+        "💰 <b>Финансы и акции</b>",
+        group_kb(
+            [
+                ("💰 Финансы и платежи", "a:fin"),
+                ("🪙 AI-кредиты", "a:credits"),
+                ("🎁 Акции и промокоды", "a:promo"),
+            ]
+        ),
+    )
+
+
+@router.callback_query(F.data == "a:stats")
+async def cb_group_stats(
+    callback: CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+) -> None:
+    """📊 Статистика."""
+    if await ensure_admin(callback, user, settings, Permission.VIEW_ADMIN) is None:
+        return
+    await admin_edit(
+        callback,
+        "📊 <b>Статистика</b>",
+        group_kb(
+            [
+                ("📊 Мониторинг системы", "a:mon"),
+                ("💎 Управление подписками", "a:subs"),
+                ("📜 Журнал действий", "a:logs:0"),
+            ]
+        ),
+    )
+
+
+@router.callback_query(F.data == "a:tech")
+async def cb_group_tech(
+    callback: CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+) -> None:
+    """🔑 API и модели."""
+    if await ensure_admin(callback, user, settings, Permission.VIEW_ADMIN) is None:
+        return
+    await admin_edit(
+        callback,
+        "🔑 <b>API и модели</b>",
+        group_kb(
+            [
+                ("🤖 Управление нейросетями", "a:models:0"),
+                ("🔑 Реестр API", "a:api"),
+                ("🎛 Лимиты", "a:limits"),
+            ]
+        ),
+    )
+
+
+@router.callback_query(F.data == "a:comm")
+async def cb_group_comm(
+    callback: CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+) -> None:
+    """📢 Рассылки и поддержка."""
+    if await ensure_admin(callback, user, settings, Permission.VIEW_ADMIN) is None:
+        return
+    await admin_edit(
+        callback,
+        "📢 <b>Рассылки и поддержка</b>",
+        group_kb(
+            [
+                ("📢 Рассылка", "a:bcast"),
+                ("🛟 Поддержка", "a:tickets:0"),
+            ]
+        ),
+    )
 
 
 # ------------------------------------------------------------- предпросмотр

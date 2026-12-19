@@ -25,6 +25,9 @@ class ThrottleMiddleware(BaseMiddleware):
     ) -> Any:
         if not isinstance(event, Message):
             return await handler(event, data)
+        # Уведомления об уже списанных Stars нельзя отбрасывать антиспамом.
+        if event.successful_payment is not None:
+            return await handler(event, data)
         tg_user = event.from_user
         if tg_user is None:
             return await handler(event, data)

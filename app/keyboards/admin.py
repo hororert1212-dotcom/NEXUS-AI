@@ -9,24 +9,26 @@ from app.keyboards.common import back, home
 
 
 def dashboard_kb() -> InlineKeyboardMarkup:
+    """Главная панель — компактная, всё сгруппировано по подменю."""
     b = InlineKeyboardBuilder()
-    b.button(text="📊 Мониторинг системы", callback_data="a:mon")
     b.button(text="👥 Пользователи", callback_data="a:users:0")
-    b.button(text="💎 Управление подписками", callback_data="a:subs")
-    b.button(text="💰 Финансы и платежи", callback_data="a:fin")
-    b.button(text="🛟 Поддержка", callback_data="a:tickets:0")
-    b.button(text="🤖 Управление нейросетями", callback_data="a:models:0")
-    b.button(text="🔑 Реестр API", callback_data="a:api")
-    b.button(text="🎛 Лимиты", callback_data="a:limits")
-    b.button(text="🪙 AI-кредиты", callback_data="a:credits")
-    b.button(text="🎁 Акции и промокоды", callback_data="a:promo")
-    b.button(text="📢 Рассылка", callback_data="a:bcast")
-    b.button(text="🛡 Безопасность", callback_data="a:security")
-    b.button(text="📜 Журнал действий", callback_data="a:logs:0")
+    b.button(text="💰 Финансы и акции", callback_data="a:money")
+    b.button(text="📊 Статистика", callback_data="a:stats")
+    b.button(text="🔑 API и модели", callback_data="a:tech")
+    b.button(text="📢 Рассылки и поддержка", callback_data="a:comm")
     b.button(text="⚙️ Настройки системы", callback_data="a:settings")
-    b.button(text="👁 Предпросмотр тарифа", callback_data="a:preview")
     b.button(text="👤 Пользовательский режим", callback_data="a:exit")
-    b.adjust(2, 2, 2, 2, 2, 2, 2, 2, 2)
+    b.adjust(1, 1, 1, 1, 1, 1, 1)
+    return b.as_markup()
+
+
+def group_kb(items: list[tuple[str, str]]) -> InlineKeyboardMarkup:
+    """Групповое подменю панели: items = [(label, callback_data)]."""
+    b = InlineKeyboardBuilder()
+    for label, cb in items:
+        b.button(text=label, callback_data=cb)
+    b.button(text="⬅️ К панели", callback_data="a:dash")
+    b.adjust(1, 1, 1, 1, 1)
     return b.as_markup()
 
 
@@ -292,8 +294,10 @@ def settings_admin_kb(
     )
     b.button(text="💵 Бюджеты", callback_data="a:set_budgets")
     b.button(text="💱 Курс Stars→USD", callback_data="a:set_rate")
+    b.button(text="👁 Предпросмотр тарифа", callback_data="a:preview")
+    b.button(text="🛡 Безопасность", callback_data="a:security")
     b.button(text="⬅️ К панели", callback_data="a:dash")
-    b.adjust(1, 1, 2, 1, 1)
+    b.adjust(1, 1, 1, 1, 1, 1, 1)
     return b.as_markup()
 
 
@@ -349,12 +353,29 @@ def security_kb() -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-def promo_kb(items: list[tuple[int, str, str]]) -> InlineKeyboardMarkup:
+def promo_kb(items: list[tuple[int, str, str, bool]], page: int = 0, pages: int = 1) -> InlineKeyboardMarkup:
+    """items: (id, code, plan, enabled)."""
     b = InlineKeyboardBuilder()
-    for pid, code, plan in items:
-        mark = "✅" if True else "❌"
+    for pid, code, plan, enabled in items:
+        mark = "✅" if enabled else "⏸"
         b.button(text=f"{mark} {code} · {plan.upper()}", callback_data=f"a:promo:{pid}")
+    if page > 0:
+        b.button(text="⬅️ Предыдущая", callback_data=f"a:promopage:{page - 1}")
+    if page + 1 < pages:
+        b.button(text="Следующая ➡️", callback_data=f"a:promopage:{page + 1}")
     b.button(text="➕ Создать промокод", callback_data="a:promo_add")
     b.button(text="⬅️ К панели", callback_data="a:dash")
+    b.adjust(1)
+    return b.as_markup()
+
+
+def promo_card_kb(promo_id: int, enabled: bool) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(
+        text="⏸ Отключить" if enabled else "▶️ Включить",
+        callback_data=f"a:promo:{promo_id}:toggle",
+    )
+    b.button(text="🗑 Удалить", callback_data=f"a:promo:{promo_id}:del")
+    b.button(text="⬅️ К списку", callback_data="a:promo")
     b.adjust(1, 1, 1)
     return b.as_markup()

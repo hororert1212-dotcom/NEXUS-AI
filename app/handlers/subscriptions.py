@@ -111,7 +111,7 @@ async def show_subscriptions(
     if not payments_on:
         text += "\n⚠️ <i>Платежи временно отключены владельцем для тестирования.</i>"
     await _edit(
-        callback, text, subscriptions_kb(trial_ok, payments_on, promo_active=promo)
+        callback, text, subscriptions_kb(trial_ok, payments_on, promo_active=True)
     )
 
 
@@ -180,6 +180,10 @@ async def cb_buy(
         )
         return
 
+    if plan == "trial" and not await settings_service.trial_promo_enabled(session):
+        await callback.answer("TRIAL-акция отключена", show_alert=True)
+        return
+
     if plan == "trial" and not subs_service.trial_eligible(user, settings):
         await callback.answer("TRIAL уже использован", show_alert=True)
         return
@@ -243,22 +247,32 @@ async def on_promo_code(
         await message.answer("❌ Промокод недействителен или уже использован.")
         return
 
-    # Проверка: не активировал ли пользователь уже этот код (через подписку promo)
-    from app.database.models import Subscription, SubSource
+    from app.database.models import PromoRedemption, Subscription, SubSource
+    from sqlalchemy import or_
+    from sqlalchemy.exc import IntegrityError
 
-    already = (
-        await session.execute(
-            select(Subscription.id)
-            .where(
-                Subscription.user_id == user.telegram_id,
-                Subscription.source == SubSource.PROMO.value,
-                Subscription.plan == promo.plan,
-            )
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if already is not None:
-        await message.answer("❌ Вы уже активировали промокод этого тарифа.")
+    # Старые записи не хранили код: не допускаем повторной выдачи того же
+    # тарифа, если нельзя доказать, какой именно код был использован.
+    old = await session.execute(
+        select(Subscription.id).where(
+            Subscription.user_id == user.telegram_id,
+            Subscription.source == SubSource.PROMO.value,
+            Subscription.plan == promo.plan,
+            ~Subscription.id.in_(select(PromoRedemption.subscription_id).where(
+                PromoRedemption.subscription_id.is_not(None)
+            )),
+        ).limit(1)
+    )
+    if old.scalar_one_or_none() is not None:
+        await message.answer("❌ Ранее вы уже активировали промокод этого тарифа; его код не сохранился в старой истории.")
+        return
+    redemption = PromoRedemption(user_id=user.telegram_id, code=code, created_at=now)
+    session.add(redemption)
+    try:
+        await session.flush()
+    except IntegrityError:
+        await session.rollback()
+        await message.answer("❌ Вы уже активировали этот промокод.")
         return
 
     result = await session.execute(
@@ -267,21 +281,25 @@ async def on_promo_code(
             PromoCode.id == promo.id,
             PromoCode.used_count < PromoCode.max_uses,
             PromoCode.enabled.is_(True),
+            or_(PromoCode.expires_at.is_(None), PromoCode.expires_at > now),
         )
         .values(used_count=PromoCode.used_count + 1)
     )
     if not result.rowcount:
-        await message.answer("❌ Промокод уже использован.")
+        await session.rollback()
+        await message.answer("❌ Промокод недействителен или уже использован.")
         return
 
-    await subs_service.activate(
-        session,
-        user.telegram_id,
-        promo.plan,
-        timedelta(hours=promo.duration_hours),
-        SubSource.PROMO.value,
-        now=now,
-    )
+    try:
+        sub = await subs_service.activate(
+            session, user.telegram_id, promo.plan,
+            timedelta(hours=promo.duration_hours), SubSource.PROMO.value, now=now,
+        )
+    except subs_service.TrialAlreadyUsed:
+        await session.rollback()
+        await message.answer("❌ Пробная подписка уже использована.")
+        return
+    redemption.subscription_id = sub.id
     if promo.credits > 0:
         user.credits = Decimal(user.credits) + Decimal(promo.credits)
         from app.database.models import CreditTransaction

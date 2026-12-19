@@ -621,3 +621,15 @@ class PromoCode(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, nullable=False
     )
+
+
+class PromoRedemption(Base):
+    """Учёт конкретного кода; история сохраняется при удалении промокода."""
+    __tablename__ = "promo_redemptions"
+    __table_args__ = (UniqueConstraint("user_id", "code", name="uq_promo_redemption_user_code"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    code: Mapped[str] = mapped_column(String(32), nullable=False)
+    subscription_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)

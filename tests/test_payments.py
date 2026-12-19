@@ -98,7 +98,7 @@ async def test_precheckout_validation(session, user_factory, settings):
     # Верный запрос
     good = SimpleNamespace(
         invoice_payload="sub:trial:1203",
-        invoice=SimpleNamespace(prices=[SimpleNamespace(amount=9)]),
+        total_amount=9,
         currency="XTR",
     )
     await payments_service.validate_precheckout(session, user, good, settings)
@@ -106,7 +106,7 @@ async def test_precheckout_validation(session, user_factory, settings):
     # Неверная сумма
     bad_amount = SimpleNamespace(
         invoice_payload="sub:trial:1203",
-        invoice=SimpleNamespace(prices=[SimpleNamespace(amount=5)]),
+        total_amount=5,
         currency="XTR",
     )
     with pytest.raises(payments_service.PaymentError):
@@ -117,7 +117,7 @@ async def test_precheckout_validation(session, user_factory, settings):
     # Чужой счёт
     foreign = SimpleNamespace(
         invoice_payload="sub:trial:999999",
-        invoice=SimpleNamespace(prices=[SimpleNamespace(amount=9)]),
+        total_amount=9,
         currency="XTR",
     )
     with pytest.raises(payments_service.PaymentError):
@@ -126,7 +126,7 @@ async def test_precheckout_validation(session, user_factory, settings):
     # Неверная валюта
     bad_currency = SimpleNamespace(
         invoice_payload="sub:trial:1203",
-        invoice=SimpleNamespace(prices=[SimpleNamespace(amount=9)]),
+        total_amount=9,
         currency="USD",
     )
     with pytest.raises(payments_service.PaymentError):

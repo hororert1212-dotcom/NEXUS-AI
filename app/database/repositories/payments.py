@@ -44,9 +44,19 @@ async def create_payment(
         note=note,
         created_at=datetime.utcnow(),
     )
-    session.add(payment)
-    await session.flush()
-    return payment, True
+    from sqlalchemy.exc import IntegrityError
+
+    try:
+        async with session.begin_nested():
+            session.add(payment)
+            await session.flush()
+        return payment, True
+    except IntegrityError:
+        # Два одновременных уведомления об одном списании.
+        existing = await get_payment_by_charge(session, charge_id)
+        if existing is None:
+            raise
+        return existing, False
 
 
 async def get_payment_by_charge(

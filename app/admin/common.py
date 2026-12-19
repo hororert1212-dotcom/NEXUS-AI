@@ -48,19 +48,19 @@ async def admin_edit(
     mode = "HTML" if parse_html else None
     try:
         await callback.message.edit_text(text, reply_markup=markup, parse_mode=mode)
+    except TelegramBadRequest as exc:
+        if "not modified" not in str(exc).lower():
+            try:
+                await callback.message.edit_text(text, reply_markup=markup, parse_mode=None)
+            except TelegramBadRequest as retry:
+                if "not modified" not in str(retry).lower():
+                    await callback.message.answer(text, reply_markup=markup, parse_mode=None)
+    try:
         await callback.answer()
     except TelegramBadRequest as exc:
-        if "not modified" in str(exc):
-            await callback.answer()
-            return
-        try:
-            await callback.message.edit_text(
-                text, reply_markup=markup, parse_mode=None
-            )
-            await callback.answer()
-        except TelegramBadRequest:
-            await callback.message.answer(text, reply_markup=markup, parse_mode=None)
-            await callback.answer()
+        if not any(x in str(exc).lower() for x in ("query is too old", "query id is invalid")):
+            raise
+
 
 
 def parse_page(data: str, prefix_parts: int) -> int:
