@@ -145,7 +145,7 @@ async def cb_plans(
     payments_on = await settings_service.payments_enabled(session)
     text = (
         "📋 <b>Сравнение тарифов</b>\n\n"
-        f"🆓 FREE — 0 ⭐: базовые лимиты, бесплатные модели\n"
+        f"🆓 FREE — 0 ⭐: базовые лимиты; AI-запросы расходуют NC\n"
         f"🎁 TRIAL — {settings.trial_price_stars} ⭐ / 7 дней: "
         f"{settings.trial_credits} NC, акция однократная\n"
         f"💎 PREMIUM — {settings.premium_price_stars} ⭐ / 30 дней: "

@@ -108,6 +108,8 @@ async def _run_vision(
     footer = f"🤖 {outcome.model.display_name if outcome.model else '—'}"
     if outcome.credits_spent > 0:
         footer += f" · −{outcome.credits_spent:g} NC"
+    if outcome.warnings:
+        footer += "\nℹ️ " + "; ".join(outcome.warnings)
     await target.answer(footer, reply_markup=photo_actions_kb())
 
 

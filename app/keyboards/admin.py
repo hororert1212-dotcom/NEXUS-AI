@@ -222,6 +222,7 @@ def model_kb(model_id: int, enabled: bool, is_default: bool) -> InlineKeyboardMa
     )
     if not is_default:
         b.button(text="⭐ Сделать моделью по умолчанию", callback_data=f"a:m:{model_id}:default")
+    b.button(text="🪙 Цена в NC за 1000 токенов", callback_data=f"a:m:{model_id}:nc_rate")
     b.button(text="🔒 Только платные тарифы", callback_data=f"a:m:{model_id}:paid_only")
     b.button(text="🆓 Разрешить FREE", callback_data=f"a:m:{model_id}:allow_free")
     b.button(text="🗑 Удалить", callback_data=f"a:m:{model_id}:del")

@@ -89,13 +89,17 @@ async def reserve(
     user = await session.get(User, user_id)
     if user is None:
         raise InsufficientCredits(needed=amount, balance=Decimal("0"))
-    if user.role == Role.OWNER.value:
-        # OWNER unlimited: резерв не создаётся, баланс не расходуется
-        # и не может уйти в минус (спецификация: план владельца — без лимитов).
-        return Decimal("0")
-    if Decimal(user.credits) < amount:
+    # Атомарное условное списание исключает двойной расход одного баланса.
+    result = await session.execute(
+        update(User).where(User.telegram_id == user_id, User.credits >= amount)
+        .values(credits=User.credits - amount).execution_options(synchronize_session=False)
+    )
+    await session.refresh(user)
+    if not result.rowcount:
         raise InsufficientCredits(needed=amount, balance=Decimal(user.credits))
-    await _add_tx(session, user, -amount, TxKind.RESERVE.value, reason)
+    session.add(CreditTransaction(user_id=user_id, delta=-amount, balance_after=user.credits,
+                                  kind=TxKind.RESERVE.value, reason=reason[:255], created_at=datetime.utcnow()))
+    await session.flush()
     return amount
 
 

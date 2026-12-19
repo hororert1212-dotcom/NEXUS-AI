@@ -125,10 +125,9 @@ async def handle_text(
         for m in messages
     )
     est_out = max_tokens or settings.ai_default_max_tokens
-    est_out = est_out // 2  # консервативная оценка длины ответа
-    _, est_credits = pricing.cost_for_model(
-        model, est_in, est_out, settings=settings
-    )
+    # Резервируем максимум выходных токенов, а не половину.
+    nc_rate = await pricing.model_credit_rate(session, model)
+    _, est_credits = pricing.charge_for_model(model, est_in, est_out, 0, nc_rate, settings)
     reserved_credits = Decimal("0")
     if est_credits > 0:
         try:
@@ -144,7 +143,7 @@ async def handle_text(
                 user_error=(
                     "🪙 Недостаточно AI-кредитов для этой модели.\n"
                     f"Баланс: {user.credits} NC. Пополните подпиской "
-                    "или выберите бесплатную модель."
+                    "или пополните баланс отдельно."
                 ),
             )
         await session.commit()
@@ -219,12 +218,16 @@ async def handle_text(
         )
 
     # Фактическое списание по тарифам модели
-    actual_usd, actual_credits = pricing.cost_for_model(
-        model,
-        result.usage.tokens_in,
-        result.usage.tokens_out,
-        result.usage.reasoning_tokens,
-        settings=settings,
+    # Если API не сообщил usage, используем оценку по тексту; для фото
+    # приблизительная стоимость картинки учитывается отдельно.
+    estimated_usage = result.usage.tokens_in <= 0 or (result.usage.tokens_out <= 0 and bool(result.text))
+    if result.usage.tokens_in <= 0:
+        result.usage.tokens_in = est_in
+    if result.usage.tokens_out <= 0 and result.text:
+        result.usage.tokens_out = pricing.estimate_tokens(result.text)
+    actual_usd, actual_credits = pricing.charge_for_model(
+        model, result.usage.tokens_in, result.usage.tokens_out,
+        result.usage.reasoning_tokens, nc_rate, settings,
     )
     spent = Decimal("0")
     if reserved_credits > 0:
@@ -296,6 +299,7 @@ async def handle_text(
         latency_ms=result.latency_ms,
         tokens_in=result.usage.tokens_in,
         tokens_out=result.usage.tokens_out,
+        warnings=["Расход рассчитан приблизительно"] if estimated_usage else [],
     )
 
 
@@ -341,8 +345,9 @@ async def handle_vision(
     ]
 
     est_in = pricing.estimate_tokens(prompt) + 1200  # изображение ~ токены
-    est_out = (max_tokens or settings.ai_default_max_tokens) // 2
-    _, est_credits = pricing.cost_for_model(model, est_in, est_out, settings=settings)
+    est_out = max_tokens or settings.ai_default_max_tokens
+    nc_rate = await pricing.model_credit_rate(session, model)
+    _, est_credits = pricing.charge_for_model(model, est_in, est_out, 0, nc_rate, settings)
     reserved_credits = Decimal("0")
     if est_credits > 0:
         try:
@@ -397,9 +402,14 @@ async def handle_vision(
             ok=False, error_kind=exc.kind.value, user_error=exc.user_message, model=model
         )
 
-    actual_usd, actual_credits = pricing.cost_for_model(
+    estimated_usage = result.usage.tokens_in <= 0 or (result.usage.tokens_out <= 0 and bool(result.text))
+    if result.usage.tokens_in <= 0:
+        result.usage.tokens_in = est_in
+    if result.usage.tokens_out <= 0 and result.text:
+        result.usage.tokens_out = pricing.estimate_tokens(result.text)
+    actual_usd, actual_credits = pricing.charge_for_model(
         model, result.usage.tokens_in, result.usage.tokens_out,
-        result.usage.reasoning_tokens, settings=settings,
+        result.usage.reasoning_tokens, nc_rate, settings,
     )
     spent = Decimal("0")
     if reserved_credits > 0:
@@ -439,4 +449,5 @@ async def handle_vision(
         ok=True, text=answer, model=model, dialog_id=dialog.id,
         credits_spent=spent, latency_ms=result.latency_ms,
         tokens_in=result.usage.tokens_in, tokens_out=result.usage.tokens_out,
+        warnings=["Расход рассчитан приблизительно"] if estimated_usage else [],
     )

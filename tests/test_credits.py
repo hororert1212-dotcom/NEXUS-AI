@@ -55,7 +55,7 @@ async def test_insufficient_balance(session, user_factory, settings):
     with pytest.raises(credits_service.InsufficientCredits):
         await credits_service.charge(session, user.telegram_id, Decimal("500"), reason="x")
     await session.rollback()
-    assert await credits_service.balance(session, user.telegram_id) == Decimal("100")
+    assert await credits_service.balance(session, 1103) == Decimal("100")
 
 
 async def test_refund_restores_balance(session, user_factory, settings):
@@ -99,20 +99,12 @@ def test_estimate_credits_math(settings):
     assert free == Decimal("0")
 
 
-async def test_owner_reserve_is_unlimited(session, user_factory, settings):
-    """OWNER unlimited: резерв не расходует кредиты и не падает при 0 NC.
-
-    Спецификация: план OWNER без ограничений — раньше владелец с 0 NC
-    получал «Недостаточно AI-кредитов» на платной модели (баг).
-    """
-    owner = await user_factory(user_id=settings.owner_id, credits="0")
-
-    got = await credits_service.reserve(
-        session, owner.telegram_id, Decimal("123.45"), reason="тест"
-    )
-
-    assert got == Decimal("0")  # ничего не зарезервировано
-    assert await credits_service.balance(session, owner.telegram_id) == Decimal("0")
+async def test_owner_reserve_is_charged(session, user_factory, settings):
+    """Владелец выбрал такие же списания, как и для других пользователей."""
+    owner = await user_factory(user_id=settings.owner_id, credits="200")
+    got = await credits_service.reserve(session, owner.telegram_id, Decimal("123.45"))
+    assert got == Decimal("123.45")
+    assert await credits_service.balance(session, owner.telegram_id) == Decimal("76.55")
 
 
 async def test_non_owner_still_blocked_without_credits(session, user_factory):

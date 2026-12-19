@@ -33,6 +33,8 @@ _user_length: dict[int, str] = {}
 
 CHAT_HINT = (
     "💬 <b>NEXUS AI — чат</b>\n\n"
+    "Каждый запрос расходует NC в зависимости от модели.\n"
+    "Посмотрите стоимость в разделе «Выбор модели».\n"
     "Просто напишите сообщение — и я отвечу.\n"
     "Кнопки ниже: выбор модели, новые диалоги, история.\n\n"
     "Подсказки:\n"
@@ -60,6 +62,8 @@ async def _send_ai_answer(
         footer += f" · −{outcome.credits_spent:g} NC"
     if outcome.latency_ms:
         footer += f" · {outcome.latency_ms / 1000:.1f} c"
+    if outcome.warnings:
+        footer += "\nℹ️ " + "; ".join(outcome.warnings)
     label = outcome.model.slug if outcome.model else "AUTO"
     try:
         await message.answer(footer, reply_markup=chat_kb(label))
@@ -213,10 +217,24 @@ async def _show_models(
     page = max(0, min(page, total_pages - 1))
     chunk = rows[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
     markup = models_list_kb(chunk, page, total_pages)
+    from app.ai.pricing import model_credit_rate
+    from html import escape
+    prices = []
+    for model, _provider, _usable, _allowed in entries[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]:
+        rate = await model_credit_rate(session, model)
+        if rate is not None:
+            label = f"{rate:g} NC / 1000 входных и выходных токенов"
+        else:
+            in_rate = model.price_in / (1000 * settings.usd_per_credit)
+            out_rate = model.price_out / (1000 * settings.usd_per_credit)
+            label = f"{in_rate:g} / {out_rate:g} NC за 1000 входных / выходных"
+        prices.append(f"• {escape(model.display_name)}: {label}")
     text = (
         "🤖 <b>Выбор нейросети</b>\n\n"
         "✅ — доступна, 🔒 — не входит в тариф, ⚙️ — не настроена.\n"
-        "AUTO сам подбирает лучшую модель под задачу."
+        "Все модели расходуют NC. AUTO сам выбирает модель и её тариф.\n"
+        "Если провайдер не передал расход, используется приблизительная оценка.\n\n"
+        + "\n".join(prices)
     )
     if isinstance(event, CallbackQuery):
         try:

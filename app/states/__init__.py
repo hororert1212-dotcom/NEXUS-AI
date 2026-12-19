@@ -48,6 +48,7 @@ class AdminStates(StatesGroup):
     rate_value = State()
     request_quota = State()
     nc_rate = State()
+    model_nc_rate = State()
     provider_name = State()
     provider_base_url = State()
     provider_key = State()

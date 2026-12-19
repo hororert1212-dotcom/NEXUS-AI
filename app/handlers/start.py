@@ -191,7 +191,7 @@ async def cb_section(callback: CallbackQuery) -> None:
             b.button(text=title, callback_data=target)
     elif data == "m:account":
         text = "👤 <b>Профиль и подписка</b>"
-        for title, target in (("👤 Профиль", "m:profile"), ("💎 Подписки и промокод", "m:subs"),
+        for title, target in (("👤 Профиль", "m:profile"), ("🪙 Купить NC", "s:buy_credits"), ("💎 Подписки и промокод", "m:subs"),
                               ("⚡ Лимиты", "m:limits")):
             b.button(text=title, callback_data=target)
     elif data == "m:photo":

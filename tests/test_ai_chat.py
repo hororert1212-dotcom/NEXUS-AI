@@ -30,7 +30,7 @@ async def _messages_used(session, user_id: int) -> int:
 
 async def test_basic_chat_flow(session, user_factory, settings, fake_provider):
     """Базовый диалог: ответ получен, лимит списан, история сохранена."""
-    user = await user_factory(user_id=1500)
+    user = await user_factory(user_id=1500, credits="1000")
     outcome = await chat_service.handle_text(
         session, user, settings, "Привет! Как дела?"
     )
@@ -65,7 +65,7 @@ async def test_basic_chat_flow(session, user_factory, settings, fake_provider):
 
 async def test_dialog_history_context(session, user_factory, settings, fake_provider):
     """24. Сохранение истории диалога и передача контекста провайдеру."""
-    user = await user_factory(user_id=1501)
+    user = await user_factory(user_id=1501, credits="1000")
     await chat_service.handle_text(session, user, settings, "Меня зовут Аня")
     await chat_service.handle_text(session, user, settings, "Как меня зовут?")
 
@@ -93,7 +93,7 @@ async def test_api_unavailable_refunds(
     fake_provider_factory(
         fail_with=ProviderError(ProviderErrorKind.UNAVAILABLE, "connect refused")
     )
-    user = await user_factory(user_id=1502)
+    user = await user_factory(user_id=1502, credits="1000")
     outcome = await chat_service.handle_text(session, user, settings, "Тест")
     assert outcome.ok is False
     assert outcome.error_kind == "unavailable"
@@ -120,7 +120,7 @@ async def test_timeout_refunds(
     fake_provider_factory(
         fail_with=ProviderError(ProviderErrorKind.TIMEOUT, "timed out")
     )
-    user = await user_factory(user_id=1503)
+    user = await user_factory(user_id=1503, credits="1000")
     outcome = await chat_service.handle_text(session, user, settings, "Тест")
     assert outcome.ok is False
     assert outcome.error_kind == "timeout"

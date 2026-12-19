@@ -12,7 +12,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.config import Settings
-from app.core.permissions import Permission
+from app.core.permissions import Permission, has_permission
 from app.database.models import AIModel, ModelStatus, Provider, User
 from app.keyboards.admin import (
     back_to_dashboard,
@@ -560,6 +560,7 @@ async def cb_model_actions(
     session: "AsyncSession",
     user: User,
     settings: Settings,
+    state: FSMContext,
 ) -> None:
     if await ensure_admin(callback, user, settings, Permission.MANAGE_KEYS) is None:
         return
@@ -577,6 +578,16 @@ async def cb_model_actions(
 
     if action is None:
         await _show_model_card(callback, session, user, settings, model, provider)
+        return
+
+    if action == "nc_rate":
+        await state.set_state(AdminStates.model_nc_rate)
+        await state.update_data(nc_model_id=model.id)
+        await callback.answer()
+        await callback.message.answer(
+            "🪙 Введите цену NC за 1000 входных и выходных токенов (например, 10). "
+            "Число больше 0; /cancel — отмена. Себестоимость API не изменится."
+        )
         return
 
     if action == "toggle":
@@ -675,6 +686,9 @@ async def _show_model_card(
     provider: Optional[Provider],
 ) -> None:
     from app.ai.capabilities import describe
+    from app.ai.pricing import model_credit_rate
+    nc_rate = await model_credit_rate(session, model)
+    rate_text = f"{nc_rate} NC / 1000 токенов" if nc_rate is not None else "по цене API и курсу USD→NC"
 
     text = (
         f"🤖 <b>{model.display_name}</b>\n\n"
@@ -683,7 +697,8 @@ async def _show_model_card(
         f"Категория: {model.category} · Возможности: {describe(model)}\n"
         f"FREE: {'да' if model.is_free else 'нет'}\n"
         f"Тарифы: {model.allowed_plans or 'все'}\n"
-        f"Цена: {model.price_in} / {model.price_out} $ за 1М токенов\n"
+        f"Цена API: {model.price_in} / {model.price_out} $ за 1М токенов\n"
+        f"Цена пользователю: {rate_text}\n"
         f"Статус: {model.status} · Включена: {'да' if model.enabled else 'нет'}\n"
         f"По умолчанию: {'да' if model.is_default else 'нет'}\n"
         f"Запросов: {model.requests_total} · Ошибок: {model.errors_total}\n"
@@ -735,3 +750,31 @@ async def _test_model(
         f"✅ Модель работает: ответ получен за {result.latency_ms:.0f} мс "
         f"(токены {result.usage.tokens_in}/{result.usage.tokens_out})."
     )
+
+
+@router.message(AdminStates.model_nc_rate, F.text)
+async def on_model_nc_rate(message: Message, session: "AsyncSession", user: User,
+                           settings: Settings, state: FSMContext) -> None:
+    from app.services.settings_service import set_value
+    if not has_permission(user, settings, Permission.MANAGE_KEYS):
+        await state.clear()
+        await message.answer("⛔ Нет прав")
+        return
+    try:
+        value = Decimal((message.text or "").strip().replace(",", "."))
+        if not value.is_finite() or not Decimal("0.001") <= value <= Decimal("1000000"):
+            raise ValueError
+    except (ValueError, InvalidOperation):
+        await message.answer("Введите число от 0.001 до 1000000 NC за 1000 токенов.")
+        return
+    data = await state.get_data()
+    model = await session.get(AIModel, data.get("nc_model_id"))
+    if model is None:
+        await state.clear()
+        await message.answer("Модель не найдена.")
+        return
+    await set_value(session, f"model_nc_rate:{model.id}", value, updated_by=user.telegram_id)
+    await log_action(session, user, settings, "model_nc_rate", "model", model.slug, str(value))
+    await session.commit()
+    await state.clear()
+    await message.answer(f"✅ Стоимость: {value} NC за 1000 входных и выходных токенов.")
