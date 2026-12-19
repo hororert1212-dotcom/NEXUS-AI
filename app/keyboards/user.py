@@ -1,0 +1,251 @@
+"""Клавиатуры пользовательских разделов."""
+
+from __future__ import annotations
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+from app.keyboards.common import back, home
+
+
+def profile_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="📊 Статистика", callback_data="p:stats")
+    b.button(text="🧾 История покупок", callback_data="p:purchases")
+    b.button(text="🔔 Уведомления", callback_data="p:notify")
+    b.button(text="📢 Рассылка: вкл/выкл", callback_data="p:mute")
+    b.button(text="🗑 Удалить мои данные", callback_data="p:deldata")
+    b.button(text="⬅️ Назад", callback_data="m:menu")
+    b.adjust(2, 2, 1, 1)
+    return b.as_markup()
+
+
+def notify_kb(notify_limits: bool) -> InlineKeyboardMarkup:
+    state = "✅" if notify_limits else "❌"
+    b = InlineKeyboardBuilder()
+    b.button(
+        text=f"Восстановление лимитов: {state}",
+        callback_data="p:notify_toggle",
+    )
+    b.button(text="⬅️ Назад", callback_data="m:profile")
+    b.adjust(1, 1)
+    return b.as_markup()
+
+
+def delete_data_kb(stage: int = 1) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    if stage == 1:
+        b.button(
+            text="⚠️ Да, удалить историю диалогов",
+            callback_data="p:deldata_do",
+        )
+        b.button(text="Отмена", callback_data="m:profile")
+    else:
+        b.button(text="🏠 Главное меню", callback_data="m:menu")
+    b.adjust(1, 1)
+    return b.as_markup()
+
+
+def subscriptions_kb(
+    trial_available: bool, payments_enabled: bool, promo_active: bool = True
+) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="📋 Сравнить тарифы", callback_data="s:plans")
+    if trial_available:
+        b.button(text="🎁 TRIAL — 9 ⭐ (7 дней)", callback_data="s:buy:trial")
+    b.button(text="💎 PREMIUM — покупка", callback_data="s:buy:premium")
+    b.button(text="👑 PRO — покупка", callback_data="s:buy:pro")
+    if promo_active:
+        b.button(text="🎟 Активировать промокод", callback_data="s:promo")
+    b.button(text="⬅️ Назад", callback_data="m:menu")
+    b.adjust(1, 2, 1, 1, 1)
+    return b.as_markup()
+
+
+def plans_kb(payments_enabled: bool) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    if payments_enabled:
+        b.button(text="🎁 Купить TRIAL 9 ⭐", callback_data="s:buy:trial")
+        b.button(text="💎 Купить PREMIUM", callback_data="s:buy:premium")
+        b.button(text="👑 Купить PRO", callback_data="s:buy:pro")
+    b.button(text="⬅️ Назад", callback_data="m:subs")
+    b.adjust(1, 1, 1, 1) if payments_enabled else b.adjust(1)
+    return b.as_markup()
+
+
+def chat_kb(model_label: str = "AUTO") -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=f"🤖 Модель: {model_label}", callback_data="c:models:0")
+    b.button(text="➕ Новый диалог", callback_data="c:new")
+    b.button(text="📜 Мои диалоги", callback_data="c:dialogs:0")
+    b.button(text="🔁 Повторить", callback_data="c:regen")
+    b.button(text="📏 Длина ответа", callback_data="c:lenmenu")
+    b.button(text="🏠 Меню", callback_data="m:menu")
+    b.adjust(1, 2, 2, 1, 1)
+    return b.as_markup()
+
+
+def models_list_kb(
+    entries: list[tuple[str, str, bool, bool]], page: int, total_pages: int
+) -> InlineKeyboardMarkup:
+    """entries: (slug, display, usable, allowed)."""
+    b = InlineKeyboardBuilder()
+    for slug, display, usable, allowed in entries:
+        mark = "✅" if usable else ("🔒" if not allowed else "⚙️")
+        b.button(text=f"{mark} {display}", callback_data=f"c:pick:{slug}")
+    nav = []
+    if page > 0:
+        nav.append(("⬅️", f"c:models:{page - 1}"))
+    if page < total_pages - 1:
+        nav.append(("➡️", f"c:models:{page + 1}"))
+    for text, data in nav:
+        b.button(text=text, callback_data=data)
+    b.button(text="🤖 AUTO-выбор", callback_data="c:auto")
+    b.button(text="⬅️ Назад", callback_data="m:chat")
+    b.adjust(1, 1, 1, 1, 1, 1, 2, 1, 1)
+    return b.as_markup()
+
+
+def dialogs_list_kb(
+    items: list[tuple[int, str]], page: int, total_pages: int
+) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for dialog_id, title in items:
+        label = title if len(title) <= 32 else title[:31] + "…"
+        b.button(text=f"💬 {label}", callback_data=f"c:dialog:{dialog_id}")
+    nav = []
+    if page > 0:
+        nav.append(("⬅️", f"c:dialogs:{page - 1}"))
+    if page < total_pages - 1:
+        nav.append(("➡️", f"c:dialogs:{page + 1}"))
+    for text, data in nav:
+        b.button(text=text, callback_data=data)
+    b.button(text="➕ Новый", callback_data="c:new")
+    b.button(text="⬅️ Назад", callback_data="m:chat")
+    b.adjust(1, 1, 2, 1, 1)
+    return b.as_markup()
+
+
+def length_kb(current: str = "medium") -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for key, label in (("short", "Короткий"), ("medium", "Средний"), ("long", "Длинный")):
+        mark = "✅" if current == key else ""
+        b.button(text=f"{mark} {label}", callback_data=f"c:len:{key}")
+    b.button(text="⬅️ Назад", callback_data="m:chat")
+    b.adjust(3, 1)
+    return b.as_markup()
+
+
+def photo_actions_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="🔍 Проанализировать", callback_data="v:analyze")
+    b.button(text="📝 Распознать текст", callback_data="v:ocr")
+    b.button(text="🌐 Перевести текст", callback_data="v:translate")
+    b.button(text="🧠 Объяснить содержание", callback_data="v:explain")
+    b.button(text="🎨 Создать промпт", callback_data="v:prompt")
+    b.button(text="✏️ Редактировать фото", callback_data="v:edit")
+    b.button(text="🎬 Оживить фотографию", callback_data="v:animate")
+    b.button(text="🧊 Превратить в 3D", callback_data="v:to3d")
+    b.button(text="💬 Задать вопрос", callback_data="v:ask")
+    b.button(text="🏠 Меню", callback_data="m:menu")
+    b.adjust(1, 2, 2, 2, 2, 1, 1)
+    return b.as_markup()
+
+
+def doc_actions_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="📑 Краткое содержание", callback_data="doc:summary")
+    b.button(text="❓ Ответы на вопросы", callback_data="doc:ask")
+    b.button(text="🌐 Перевести", callback_data="doc:translate")
+    b.button(text="📤 Извлечь текст", callback_data="doc:extract")
+    b.button(text="🔎 Поиск информации", callback_data="doc:search")
+    b.button(text="🏠 Меню", callback_data="m:menu")
+    b.adjust(1, 2, 2, 1, 1)
+    return b.as_markup()
+
+
+def support_menu_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="📝 Создать обращение", callback_data="t:create")
+    b.button(text="📂 Мои обращения", callback_data="t:list:0")
+    b.button(text="❓ Частые вопросы", callback_data="t:faq")
+    b.button(text="📖 Инструкция", callback_data="t:guide")
+    b.button(text="⬅️ Назад", callback_data="m:menu")
+    b.adjust(1, 2, 1, 1)
+    return b.as_markup()
+
+
+def ticket_list_kb(
+    items: list[tuple[int, str, str]], page: int, total_pages: int
+) -> InlineKeyboardMarkup:
+    """items: (number, label, status)."""
+    b = InlineKeyboardBuilder()
+    for number, label, status in items:
+        b.button(text=f"№{number} · {label}", callback_data=f"t:view:{number}")
+    nav = []
+    if page > 0:
+        nav.append(("⬅️", f"t:list:{page - 1}"))
+    if page < total_pages - 1:
+        nav.append(("➡️", f"t:list:{page + 1}"))
+    for text, data in nav:
+        b.button(text=text, callback_data=data)
+    b.button(text="➕ Новое", callback_data="t:create")
+    b.button(text="⬅️ Назад", callback_data="m:support")
+    b.adjust(1, 1, 2, 1, 1)
+    return b.as_markup()
+
+
+def ticket_view_kb(number: int, status: str, reopen: bool, can_rate: bool) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    if status not in {"closed", "rejected"}:
+        b.button(text="✉️ Ответить", callback_data=f"t:reply:{number}")
+        b.button(text="✅ Закрыть", callback_data=f"t:close:{number}")
+    if reopen:
+        b.button(text="🔄 Открыть заново", callback_data=f"t:reopen:{number}")
+    if can_rate:
+        for i in range(1, 6):
+            b.button(text="⭐" * 1, callback_data=f"t:rate:{number}:{i}")
+    b.button(text="⬅️ К обращениям", callback_data="t:list:0")
+    b.adjust(2, 1, 5, 1) if can_rate else b.adjust(2, 1, 1)
+    return b.as_markup()
+
+
+def category_kb() -> InlineKeyboardMarkup:
+    from app.services.support import CATEGORY_LABELS
+
+    b = InlineKeyboardBuilder()
+    for slug, label in CATEGORY_LABELS.items():
+        b.button(text=label, callback_data=f"t:cat:{slug}")
+    b.button(text="❌ Отмена", callback_data="m:support")
+    b.adjust(1)
+    return b.as_markup()
+
+
+def settings_kb(mute: bool, notify: bool) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(
+        text=f"📢 Рассылка: {'выкл' if mute else 'вкл'}",
+        callback_data="u:mute",
+    )
+    b.button(
+        text=f"🔔 Лимиты: {'вкл' if notify else 'выкл'}",
+        callback_data="u:notify",
+    )
+    b.button(text="🗑 Удалить мои данные", callback_data="u:deldata")
+    b.button(text="⬅️ Назад", callback_data="m:menu")
+    b.adjust(1, 1, 1, 1)
+    return b.as_markup()
+
+
+def limits_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="🔔 Уведомить о восстановлении", callback_data="u:notify")
+    b.button(text="🏠 Меню", callback_data="m:menu")
+    b.adjust(1, 1)
+    return b.as_markup()
+
+
+def planned_feature_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="🏠 Главное меню", callback_data="m:menu")
+    return b.as_markup()

@@ -1,0 +1,58 @@
+"""Хендлеры бота (роутеры)."""
+
+from aiogram import Router
+
+
+def setup_routers() -> Router:
+    """Собирает все роутеры приложения в один."""
+    from app.handlers import (
+        chat,
+        documents,
+        media,
+        payments,
+        profile,
+        settings as user_settings,
+        start,
+        subscriptions,
+        support,
+        vision,
+    )
+    from app.admin import (
+        audit,
+        broadcast,
+        dashboard,
+        finance,
+        limits,
+        monitoring,
+        providers,
+        security,
+        support as admin_support,
+        subscriptions as admin_subs,
+        users,
+    )
+
+    root = Router(name="root")
+    # Порядок важен: специфичные роутеры раньше общих
+    root.include_router(payments.router)      # платежи, pre_checkout
+    root.include_router(start.router)         # /start, меню
+    root.include_router(chat.router)          # AI-чат
+    root.include_router(vision.router)        # фото
+    root.include_router(documents.router)     # документы
+    root.include_router(media.router)         # генерации (в разработке)
+    root.include_router(subscriptions.router) # подписки
+    root.include_router(support.router)       # поддержка (пользователь)
+    root.include_router(profile.router)       # профиль, лимиты
+    root.include_router(user_settings.router) # настройки пользователя
+    # Администрирование
+    root.include_router(dashboard.router)
+    root.include_router(monitoring.router)
+    root.include_router(users.router)
+    root.include_router(admin_subs.router)
+    root.include_router(finance.router)
+    root.include_router(admin_support.router)
+    root.include_router(providers.router)
+    root.include_router(limits.router)
+    root.include_router(broadcast.router)
+    root.include_router(audit.router)
+    root.include_router(security.router)
+    return root

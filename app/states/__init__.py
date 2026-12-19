@@ -1,0 +1,48 @@
+"""FSM-состояния (машина состояний) бота."""
+
+from aiogram.fsm.state import State, StatesGroup
+
+
+class SupportStates(StatesGroup):
+    """Создание обращения в поддержку."""
+    category = State()
+    description = State()
+    attachments = State()
+    confirm = State()
+    reply = State()          # ответ пользователем в тикет
+    rating = State()
+
+
+class PhotoAskStates(StatesGroup):
+    """Вопрос к ранее отправленному фото."""
+    waiting = State()
+
+
+class DocAskStates(StatesGroup):
+    """Вопрос к загруженному документу."""
+    waiting = State()
+    search = State()
+
+
+class PromoStates(StatesGroup):
+    """Активация промокода."""
+    waiting_code = State()
+
+
+class AdminStates(StatesGroup):
+    """Административные формы."""
+    user_search = State()
+    user_message = State()       # личное сообщение пользователю
+    limit_value = State()        # новое значение лимита
+    broadcast_audience = State()
+    broadcast_content = State()
+    promo_code = State()
+    provider_name = State()
+    provider_base_url = State()
+    provider_key = State()
+    model_slug = State()
+    model_display = State()
+    model_price_in = State()
+    model_price_out = State()
+    model_allowed_plans = State()
+    budget_value = State()

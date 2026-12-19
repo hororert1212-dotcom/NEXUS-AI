@@ -1,0 +1,15 @@
+# NEXUS AI — запуск через Docker Compose
+# Использование: cp .env.example .env && docker compose up -d
+services:
+  bot:
+    build: .
+    container_name: nexus-ai-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: sqlite+aiosqlite:///./data/nexus.db
+    volumes:
+      - ./data:/app/data
+      - ./backups:/app/backups
+    # Бот работает в режиме polling — порты не требуются

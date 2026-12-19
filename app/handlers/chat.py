@@ -1,0 +1,466 @@
+"""AI-чат: текстовые диалоги, выбор моделей, история, повтор."""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING
+
+from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters import Command, CommandObject
+from aiogram.filters.state import StateFilter
+from aiogram.types import CallbackQuery, Message
+
+from app.ai import history as history_service
+from app.ai import registry, router as ai_router
+from app.config import Settings
+from app.database.models import User
+from app.keyboards.user import chat_kb, dialogs_list_kb, length_kb, models_list_kb
+from app.services import chat_service
+from app.utils.text import split_message
+
+if TYPE_CHECKING:  # pragma: no cover
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
+router = Router(name="chat")
+
+PAGE_SIZE = 8
+
+# Длина ответа по умолчанию
+LENGTH_TOKENS = {"short": 700, "medium": 2048, "long": 4096}
+_user_length: dict[int, str] = {}
+
+CHAT_HINT = (
+    "💬 <b>NEXUS AI — чат</b>\n\n"
+    "Просто напишите сообщение — и я отвечу.\n"
+    "Кнопки ниже: выбор модели, новые диалоги, история.\n\n"
+    "Подсказки:\n"
+    "• /new — новый диалог\n"
+    "• /models — выбор нейросети\n"
+    "• Отправьте фото с подписью для анализа"
+)
+
+
+async def _send_ai_answer(
+    message: Message,
+    outcome: chat_service.ChatOutcome,
+    user: User,
+) -> None:
+    """Отправляет ответ ИИ (с разбиением) и футер со статусом."""
+    if not outcome.ok:
+        await message.answer(outcome.user_error or "Ошибка запроса.")
+        return
+
+    for part in split_message(outcome.text):
+        await message.answer(part)
+
+    footer = f"🤖 {outcome.model.display_name if outcome.model else '—'}"
+    if outcome.credits_spent > 0:
+        footer += f" · −{outcome.credits_spent:g} NC"
+    if outcome.latency_ms:
+        footer += f" · {outcome.latency_ms / 1000:.1f} c"
+    label = outcome.model.slug if outcome.model else "AUTO"
+    try:
+        await message.answer(footer, reply_markup=chat_kb(label))
+    except Exception:  # noqa: BLE001
+        await message.answer(footer)
+
+
+async def _show_chat(
+    event: Message | CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+) -> None:
+    model_label = "AUTO"
+    if user.active_dialog_id:
+        from app.database.models import Dialog
+
+        dialog = await session.get(Dialog, user.active_dialog_id)
+        if dialog is not None and dialog.model_slug:
+            model_label = dialog.model_slug
+    markup = chat_kb(model_label)
+    if isinstance(event, CallbackQuery):
+        try:
+            await event.message.edit_text(CHAT_HINT, reply_markup=markup)
+            await event.answer()
+        except TelegramBadRequest:
+            await event.message.answer(CHAT_HINT, reply_markup=markup)
+            await event.answer()
+    else:
+        await event.answer(CHAT_HINT, reply_markup=markup)
+
+
+@router.callback_query(F.data == "m:chat")
+async def cb_chat(
+    callback: CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+) -> None:
+    await _show_chat(callback, session, user, settings)
+
+
+@router.callback_query(F.data == "m:history")
+async def cb_history(
+    callback: CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+) -> None:
+    await _show_dialogs(callback, session, user, page=0)
+
+
+# --------------------------------------------------------------- сообщения
+
+
+@router.message(Command("new"))
+@router.callback_query(F.data == "c:new")
+async def cmd_new(
+    event: Message | CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+) -> None:
+    dialog = await history_service.new_dialog(session, user)
+    await session.commit()
+    text = f"➕ Новый диалог создан (#{dialog.id}). Можете писать!"
+    if isinstance(event, CallbackQuery):
+        await event.answer("Новый диалог создан", show_alert=False)
+        await event.message.answer(text, reply_markup=chat_kb("AUTO"))
+    else:
+        await event.answer(text, reply_markup=chat_kb("AUTO"))
+
+
+@router.message(Command("models"))
+async def cmd_models(message: Message, **kwargs) -> None:
+    session = kwargs.get("session")
+    user = kwargs.get("user")
+    settings = kwargs.get("settings")
+    await _show_models(message, session, user, settings, page=0)
+
+
+@router.message(StateFilter(None), F.text & ~F.text.startswith("/"))
+async def handle_text_message(
+    message: Message,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+) -> None:
+    """Главный обработчик текстовых запросов к ИИ."""
+    if message.chat.type != "private":
+        return  # в группах бот не отвечает без упоминания (защита от спама)
+
+    # Состояния FSM других разделов должны обрабатываться раньше —
+    # этот хендлер срабатывает только если FSM не активна
+    text = (message.text or "").strip()
+    if not text:
+        return
+
+    length = _user_length.get(user.telegram_id, "medium")
+    max_tokens = LENGTH_TOKENS.get(length, settings.ai_default_max_tokens)
+
+    # Индикатор «печатает...»
+    try:
+        await message.chat.typing()
+    except Exception:  # noqa: BLE001
+        pass
+
+    outcome = await chat_service.handle_text(
+        session,
+        user,
+        settings,
+        text,
+        preferred_slug=await _current_model(session, user),
+        max_tokens=max_tokens,
+    )
+    await _send_ai_answer(message, outcome, user)
+
+
+async def _current_model(session: "AsyncSession", user: User) -> str | None:
+    if not user.active_dialog_id:
+        return None
+    from app.database.models import Dialog
+
+    dialog = await session.get(Dialog, user.active_dialog_id)
+    if dialog is None:
+        return None
+    # AUTO в диалоге — модель не навязываем
+    return dialog.model_slug if dialog.model_slug else None
+
+
+# --------------------------------------------------------------- модели
+
+
+async def _show_models(
+    event: Message | CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+    page: int,
+) -> None:
+    from app.services.limits import effective_plan
+
+    plan = effective_plan(user, settings).value
+    entries = await ai_router.list_for_user(session, plan, settings)
+    # (model, provider, usable, allowed)
+    rows = [
+        (m.slug, m.display_name, usable, allowed)
+        for m, _p, usable, allowed in entries
+    ]
+    total_pages = max(1, (len(rows) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = max(0, min(page, total_pages - 1))
+    chunk = rows[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
+    markup = models_list_kb(chunk, page, total_pages)
+    text = (
+        "🤖 <b>Выбор нейросети</b>\n\n"
+        "✅ — доступна, 🔒 — не входит в тариф, ⚙️ — не настроена.\n"
+        "AUTO сам подбирает лучшую модель под задачу."
+    )
+    if isinstance(event, CallbackQuery):
+        try:
+            await event.message.edit_text(text, reply_markup=markup)
+            await event.answer()
+        except TelegramBadRequest:
+            await event.message.answer(text, reply_markup=markup)
+            await event.answer()
+    else:
+        await event.answer(text, reply_markup=markup)
+
+
+@router.callback_query(F.data.startswith("c:models:"))
+async def cb_models_page(
+    callback: CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+) -> None:
+    page = int(callback.data.split(":")[2] or 0)
+    await _show_models(callback, session, user, settings, page)
+
+
+@router.callback_query(F.data.startswith("c:pick:"))
+async def cb_pick_model(
+    callback: CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+) -> None:
+    slug = callback.data.split(":", 2)[2]
+    from app.services.limits import effective_plan
+
+    plan = effective_plan(user, settings).value
+    model, provider = await registry.get_model(session, slug)
+    if model is None or provider is None:
+        await callback.answer("Модель не найдена", show_alert=True)
+        return
+    try:
+        registry.ensure_access(model, plan)
+    except registry.ModelAccessError as exc:
+        await callback.answer(exc.reason, show_alert=True)
+        return
+    if not registry.model_usable(model, provider, settings):
+        await callback.answer(
+            "Модель не настроена (нет ключа провайдера)", show_alert=True
+        )
+        return
+
+    dialog = await history_service.get_or_create_active(session, user)
+    dialog.model_slug = slug
+    await session.commit()
+    await callback.answer(f"Модель: {model.display_name}", show_alert=False)
+    await _show_chat(callback, session, user, settings)
+
+
+@router.callback_query(F.data == "c:auto")
+async def cb_auto_model(
+    callback: CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+) -> None:
+    dialog = await history_service.get_or_create_active(session, user)
+    dialog.model_slug = None
+    await session.commit()
+    await callback.answer("AUTO-выбор включён", show_alert=False)
+    await _show_chat(callback, session, user, settings)
+
+
+# --------------------------------------------------------------- диалоги
+
+
+async def _show_dialogs(
+    callback: CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    page: int,
+) -> None:
+    from app.database.repositories import dialogs as dialogs_repo
+
+    all_dialogs = await dialogs_repo.list_dialogs(session, user.telegram_id, limit=50)
+    rows = [(d.id, d.title) for d in all_dialogs]
+    total_pages = max(1, (len(rows) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = max(0, min(page, total_pages - 1))
+    chunk = rows[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
+    markup = dialogs_list_kb(chunk, page, total_pages)
+    text = "📁 <b>Мои диалоги</b>\n\nВыберите диалог или создайте новый."
+    try:
+        await callback.message.edit_text(text, reply_markup=markup)
+        await callback.answer()
+    except TelegramBadRequest:
+        await callback.message.answer(text, reply_markup=markup)
+        await callback.answer()
+
+
+@router.callback_query(F.data.startswith("c:dialogs:"))
+async def cb_dialogs_page(
+    callback: CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+) -> None:
+    page = int(callback.data.split(":")[2] or 0)
+    await _show_dialogs(callback, session, user, page)
+
+
+@router.callback_query(F.data.startswith("c:dialog:"))
+async def cb_open_dialog(
+    callback: CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+) -> None:
+    dialog_id = int(callback.data.split(":")[2])
+    dialog = await history_service.switch_dialog(session, user, dialog_id)
+    if dialog is None:
+        await callback.answer("Диалог не найден", show_alert=True)
+        return
+    await session.commit()
+    await callback.answer(f"Открыт: {dialog.title}", show_alert=False)
+
+    # Показываем последние реплики
+    from app.database.repositories import dialogs as dialogs_repo
+
+    msgs = await dialogs_repo.get_history(session, dialog.id, limit=6)
+    if not msgs:
+        await callback.message.answer(
+            "Диалог пуст — напишите первое сообщение.",
+            reply_markup=chat_kb(dialog.model_slug or "AUTO"),
+        )
+        return
+    header = f"💬 <b>{dialog.title}</b>\n\n"
+    body = ""
+    for m in msgs[-4:]:
+        who = "Вы" if m.role == "user" else "🤖"
+        snippet = m.content.replace("\n", " ")
+        if len(snippet) > 300:
+            snippet = snippet[:300] + "…"
+        body += f"<b>{who}:</b> {snippet}\n\n"
+    await callback.message.answer(
+        header + body, reply_markup=chat_kb(dialog.model_slug or "AUTO")
+    )
+
+
+# --------------------------------------------------------------- повтор/длина
+
+
+@router.callback_query(F.data == "c:regen")
+async def cb_regen(
+    callback: CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+) -> None:
+    """Повторная генерация последнего ответа."""
+    from app.database.repositories import dialogs as dialogs_repo
+
+    dialog = await history_service.get_or_create_active(session, user)
+    msgs = await dialogs_repo.get_history(session, dialog.id, limit=10)
+    # Ищем последний обмен: user -> assistant
+    last_user = None
+    last_assistant_id = None
+    for m in reversed(msgs):
+        if last_assistant_id is None and m.role == "assistant":
+            last_assistant_id = m.id
+            continue
+        if m.role == "user":
+            last_user = m
+            break
+    if last_user is None:
+        await callback.answer("Нет сообщения для повтора", show_alert=True)
+        return
+    # Удаляем последний ответ ассистента, чтобы не дублировать историю
+    if last_assistant_id is not None:
+        from sqlalchemy import delete
+
+        from app.database.models import DialogMessage
+
+        await session.execute(
+            delete(DialogMessage).where(DialogMessage.id == last_assistant_id)
+        )
+        await session.commit()
+
+    await callback.answer("Повторяю генерацию…")
+    length = _user_length.get(user.telegram_id, "medium")
+    outcome = await chat_service.handle_text(
+        session,
+        user,
+        settings,
+        last_user.content,
+        preferred_slug=await _current_model(session, user),
+        max_tokens=LENGTH_TOKENS.get(length, settings.ai_default_max_tokens),
+    )
+    if not outcome.ok:
+        await callback.message.answer(outcome.user_error or "Ошибка.")
+        return
+    for part in split_message(outcome.text):
+        await callback.message.answer(part)
+    footer = f"🤖 {outcome.model.display_name if outcome.model else '—'} · 🔁"
+    await callback.message.answer(footer, reply_markup=chat_kb("AUTO"))
+
+
+@router.callback_query(F.data == "c:lenmenu")
+async def cb_lenmenu(callback: CallbackQuery, user: User) -> None:
+    current = _user_length.get(user.telegram_id, "medium")
+    await callback.message.edit_text(
+        "📏 <b>Длина ответа</b>\n\nВыберите желаемую подробность ответов.",
+        reply_markup=length_kb(current),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("c:len:"))
+async def cb_len(
+    callback: CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+) -> None:
+    length = callback.data.split(":")[2]
+    if length not in LENGTH_TOKENS:
+        await callback.answer("Недопустимое значение", show_alert=True)
+        return
+    _user_length[user.telegram_id] = length
+    await callback.answer(f"Длина ответа: {length}", show_alert=False)
+    await _show_chat(callback, session, user, settings)
+
+
+@router.callback_query(F.data == "c:hist")
+async def cb_hist(callback: CallbackQuery, session, user) -> None:  # noqa: ANN001
+    from app.database.repositories import dialogs as dialogs_repo
+
+    dialog = await history_service.get_or_create_active(session, user)
+    msgs = await dialogs_repo.get_history(session, dialog.id, limit=20)
+    if not msgs:
+        await callback.answer("История пуста", show_alert=True)
+        return
+    lines = []
+    for m in msgs:
+        who = "Вы" if m.role == "user" else "ИИ"
+        lines.append(f"<b>{who}:</b> {m.content[:500]}")
+    text = "📜 <b>История диалога</b>\n\n" + "\n\n".join(lines[-10:])
+    try:
+        await callback.message.edit_text(text, reply_markup=chat_kb("AUTO"))
+    except TelegramBadRequest:
+        await callback.message.answer(text, reply_markup=chat_kb("AUTO"))
+    await callback.answer()
