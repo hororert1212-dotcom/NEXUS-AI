@@ -182,9 +182,18 @@ async def handle_text(
     dialog = None
     if stateless_messages is None:
         dialog = dialog_override or await history.get_or_create_active(session, user)
-        messages = await history.build_messages(
-            session, dialog, text[:max_user_text], settings.ai_max_history
-        )
+        # Личная настройка не затрагивает изолированные групповые диалоги.
+        use_history = True
+        if kind == "chat" and dialog_override is None:
+            from app.services import personal_memory
+            use_history = await personal_memory.enabled(session, user.telegram_id)
+        if use_history:
+            messages = await history.build_messages(
+                session, dialog, text[:max_user_text], settings.ai_max_history
+            )
+        else:
+            messages = [ChatMessage(role="system", content=history.SYSTEM_PROMPT),
+                        ChatMessage(role="user", content=text[:max_user_text])]
     else:
         messages = list(stateless_messages)
     if system_hint:

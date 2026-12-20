@@ -81,8 +81,18 @@ def chat_kb(model_label: str = "AUTO") -> InlineKeyboardMarkup:
     b.button(text="📜 Мои диалоги", callback_data="c:dialogs:0")
     b.button(text="🔁 Повторить", callback_data="c:regen")
     b.button(text="📏 Длина ответа", callback_data="c:lenmenu")
+    b.button(text="🧠 Память диалога", callback_data="c:memory")
     b.button(text="🏠 Меню", callback_data="m:menu")
     b.adjust(1, 2, 2, 1, 1)
+    return b.as_markup()
+
+
+def memory_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="✅ Использовать память", callback_data="c:memory:on")
+    b.button(text="🚫 Не использовать память", callback_data="c:memory:off")
+    b.button(text="⬅️ Назад к чату", callback_data="m:chat")
+    b.adjust(1)
     return b.as_markup()
 
 

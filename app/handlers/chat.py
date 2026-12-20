@@ -16,7 +16,7 @@ from app.ai import history as history_service
 from app.ai import registry, router as ai_router
 from app.config import Settings
 from app.database.models import User
-from app.keyboards.user import chat_kb, dialogs_list_kb, length_kb, models_list_kb
+from app.keyboards.user import chat_kb, dialogs_list_kb, length_kb, memory_kb, models_list_kb
 from app.services import chat_service
 from app.states import ModelSearchStates
 from app.utils.text import split_message
@@ -114,6 +114,28 @@ async def cb_chat(
 ) -> None:
     await _finish_model_search(state)
     await _show_chat(callback, session, user, settings)
+
+
+@router.callback_query(F.data.in_({"c:memory", "c:memory:on", "c:memory:off"}))
+async def cb_personal_memory(callback: CallbackQuery, session: "AsyncSession", user: User) -> None:
+    from app.services import personal_memory
+
+    if callback.message.chat.type != "private":
+        await callback.answer("Настройка доступна в личном чате с ботом.", show_alert=True)
+        return
+    if callback.data != "c:memory":
+        await personal_memory.set_enabled(session, user.telegram_id, callback.data == "c:memory:on")
+        await session.commit()
+    active = await personal_memory.enabled(session, user.telegram_id)
+    state = "включена" if active else "выключена"
+    await callback.answer()
+    await callback.message.answer(
+        f"🧠 Память личного диалога: {state}.\n\n"
+        "Когда память выключена, модель получает только текущий текст и системную инструкцию. "
+        "Переписка по-прежнему сохраняется в истории; при включении её сообщения снова могут передаваться модели. "
+        "На групповые настройки это не влияет. Фото обрабатываются без истории.",
+        reply_markup=memory_kb(),
+    )
 
 
 @router.callback_query(F.data == "m:history")
