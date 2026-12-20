@@ -1,0 +1,213 @@
+"""Диалог двух моделей: без настоящих запросов к Telegram или Ollama."""
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.storage.base import StorageKey
+from aiogram.fsm.storage.memory import MemoryStorage
+from sqlalchemy import select
+
+from app.database.models import DialogMessage, GroupAccountLink, GroupSettings, RequestStat
+from app.handlers import group_duel
+from app.services.group_accounts import link_private_account
+
+
+def make_state(user_id, chat_id=-5100):
+    return FSMContext(storage=MemoryStorage(), key=StorageKey(bot_id=123, chat_id=chat_id, user_id=user_id))
+
+
+async def configure_state(state, first, second, *, mode="sender", turns=2, topic="Тема"):
+    await state.set_state(group_duel.DuelStates.setup)
+    await state.update_data(token="abc123", turns=turns, topic=topic, model_a=first.id, model_b=second.id,
+                            confirmed_payer_mode=mode, confirmed_a=first.id, confirmed_b=second.id,
+                            confirmed_turns=turns, confirmed_topic=topic)
+
+
+def make_message():
+    status = SimpleNamespace(edit_text=AsyncMock())
+    return SimpleNamespace(chat=SimpleNamespace(id=-5100, type="group"), answer=AsyncMock(return_value=status))
+
+
+async def test_two_models_dialogue_billed_per_turn_without_private_history(session, user_factory, settings, fake_provider):
+    owner = await user_factory(user_id=settings.owner_id, credits="1000")
+    await link_private_account(session, owner.telegram_id)
+    choices = await group_duel._available_models(session, owner, settings)
+    assert len(choices) >= 2
+    first, second = choices[:2]
+    state = make_state(owner.telegram_id)
+    await configure_state(state, first, second)
+    await session.commit()
+    message = make_message()
+    await group_duel._run_dialogue(message, session, state, owner, settings, "abc123")
+    assert [call[0] for call in fake_provider.calls] == [first.slug, second.slug]
+    assert "Предыдущие реплики" in fake_provider.calls[1][1][-1].content
+    assert (await session.execute(select(DialogMessage))).scalars().all() == []
+    stats = (await session.execute(select(RequestStat).where(RequestStat.kind == "group_duel"))).scalars().all()
+    assert len(stats) == 2 and all(row.credits > 0 for row in stats)
+    await session.refresh(owner)
+    assert Decimal(owner.credits) == Decimal("1000") - sum(row.credits for row in stats)
+    assert owner.active_dialog_id is None
+    assert "2/2" in message.answer.await_args.args[0]
+    assert await state.get_state() is None
+
+
+async def test_changed_settings_require_new_confirmation(session, user_factory, settings, fake_provider):
+    owner = await user_factory(user_id=settings.owner_id, credits="1000")
+    await link_private_account(session, owner.telegram_id)
+    choices = await group_duel._available_models(session, owner, settings)
+    state = make_state(owner.telegram_id)
+    await configure_state(state, *choices[:2])
+    await state.update_data(turns=6)  # изменили после подтверждения двух реплик
+    await session.commit()
+    message = make_message()
+    await group_duel._run_dialogue(message, session, state, owner, settings, "abc123")
+    assert not fake_provider.calls
+    assert "подтвердите" in message.answer.await_args.args[0].lower()
+
+
+async def test_other_user_cannot_launch_owner_sponsored_dialogue(session, user_factory, settings, fake_provider):
+    owner = await user_factory(user_id=settings.owner_id, credits="1000")
+    user = await user_factory(user_id=8202, plan="pro", credits="1000")
+    await link_private_account(session, user.telegram_id)
+    session.add(GroupSettings(chat_id=-5100, response_mode="mention", payer_mode="owner"))
+    choices = await group_duel._available_models(session, user, settings)
+    state = make_state(user.telegram_id)
+    await configure_state(state, *choices[:2], mode="owner")
+    await session.commit()
+    message = make_message()
+    await group_duel._run_dialogue(message, session, state, user, settings, "abc123")
+    assert not fake_provider.calls
+    await session.refresh(owner)
+    assert Decimal(owner.credits) == Decimal("1000")
+
+
+async def test_unlinked_user_cannot_run_dialogue(session, user_factory, settings, fake_provider):
+    user = await user_factory(user_id=8203, plan="pro", credits="1000")
+    choices = await group_duel._available_models(session, user, settings)
+    state = make_state(user.telegram_id)
+    await configure_state(state, *choices[:2])
+    message = make_message()
+    await group_duel._run_dialogue(message, session, state, user, settings, "abc123")
+    assert not fake_provider.calls
+    assert await session.get(GroupAccountLink, user.telegram_id) is None
+
+
+async def test_stop_between_turns(session, user_factory, settings, monkeypatch):
+    from app.ai import registry
+    from app.ai.providers.base import ChatResult, Usage
+
+    user = await user_factory(user_id=8204, plan="pro", credits="1000")
+    await link_private_account(session, user.telegram_id)
+    choices = await group_duel._available_models(session, user, settings)
+    state = make_state(user.telegram_id)
+    await configure_state(state, *choices[:2])
+    class FakeProvider:
+        calls = 0
+        async def chat(self, model, messages, **kwargs):
+            self.calls += 1
+            await state.update_data(cancel_requested=True)
+            return ChatResult(text="Реплика", usage=Usage(tokens_in=10, tokens_out=10), latency_ms=5)
+    provider = FakeProvider()
+    monkeypatch.setattr(registry, "get_adapter", lambda *args: provider)
+    await session.commit()
+    message = make_message()
+    await group_duel._run_dialogue(message, session, state, user, settings, "abc123")
+    assert provider.calls == 1
+    assert "1/2" in message.answer.await_args.args[0]
+
+
+async def test_menu_selection_confirmation_and_launch(session, user_factory, settings, fake_provider):
+    user = await user_factory(user_id=settings.owner_id, credits="1000")
+    await link_private_account(session, user.telegram_id)
+    choices = await group_duel._available_models(session, user, settings)
+    state = make_state(user.telegram_id)
+    message = make_message()
+    message.answer.return_value.message_id = 12345
+    await group_duel._begin(message, session, user, state)
+    token = (await state.get_data())["token"]
+
+    async def action(value):
+        cb = SimpleNamespace(data=f"duel:{token}:{value}", message=message, answer=AsyncMock())
+        await group_duel.duel_action(cb, state, session, user, settings)
+        return cb
+
+    await action(f"picka:{choices[0].id}")
+    await action(f"pickb:{choices[1].id}")
+    await state.update_data(turns=2)
+    await action("topic")
+    reply = SimpleNamespace(chat=message.chat, text="Обсудите Python", reply_to_message=SimpleNamespace(message_id=12345), answer=message.answer)
+    await group_duel.receive_topic(reply, state, session, user)
+    assert (await state.get_data())["topic"] == "Обсудите Python"
+    await action("review")
+    assert (await state.get_data())["confirmed_turns"] == 2
+    await action("go")
+    assert len(fake_provider.calls) == 2
+    assert await state.get_state() is None
+
+
+async def test_another_user_cannot_use_wizard(session, user_factory, settings):
+    user = await user_factory(user_id=8207)
+    state = make_state(user.telegram_id)
+    cb = SimpleNamespace(data="duel:someoneelses:go", message=make_message(), answer=AsyncMock())
+    await group_duel.duel_action(cb, state, session, user, settings)
+    assert "другому" in cb.answer.await_args.args[0]
+
+
+async def test_provider_failure_stops_and_only_successful_turn_charged(session, user_factory, settings, monkeypatch):
+    from app.ai import registry
+    from app.ai.providers.base import ChatResult, Usage, ProviderError, ProviderErrorKind
+
+    user = await user_factory(user_id=settings.owner_id, credits="1000")
+    await link_private_account(session, user.telegram_id)
+    choices = await group_duel._available_models(session, user, settings)
+    state = make_state(user.telegram_id)
+    await configure_state(state, *choices[:2])
+    class FakeProvider:
+        calls = 0
+        async def chat(self, model, messages, **kwargs):
+            self.calls += 1
+            if self.calls == 2:
+                raise ProviderError(ProviderErrorKind.UNAVAILABLE, "offline")
+            return ChatResult(text="Реплика", usage=Usage(tokens_in=20, tokens_out=10), latency_ms=5)
+    provider = FakeProvider()
+    monkeypatch.setattr(registry, "get_adapter", lambda *args: provider)
+    await session.commit()
+    message = make_message()
+    await group_duel._run_dialogue(message, session, state, user, settings, "abc123")
+    stats = (await session.execute(select(RequestStat).where(RequestStat.kind == "group_duel").order_by(RequestStat.id))).scalars().all()
+    assert [row.status for row in stats] == ["ok", "error"]
+    await session.refresh(user)
+    assert Decimal(user.credits) == Decimal("1000") - stats[0].credits
+    assert "1/2" in message.answer.await_args.args[0]
+
+
+async def test_double_click_cannot_launch_twice(session, user_factory, settings, monkeypatch):
+    import asyncio
+    from app.ai import registry
+    from app.ai.providers.base import ChatResult, Usage
+    from app.database.session import create_session
+
+    user = await user_factory(user_id=settings.owner_id, credits="1000")
+    await link_private_account(session, user.telegram_id)
+    choices = await group_duel._available_models(session, user, settings)
+    state = make_state(user.telegram_id)
+    await configure_state(state, *choices[:2])
+    await session.commit()
+    class SlowProvider:
+        calls = 0
+        async def chat(self, model, messages, **kwargs):
+            self.calls += 1
+            await asyncio.sleep(0.03)
+            return ChatResult(text="Реплика", usage=Usage(tokens_in=10, tokens_out=10), latency_ms=30)
+    provider = SlowProvider()
+    monkeypatch.setattr(registry, "get_adapter", lambda *args: provider)
+    async with create_session() as first_session, create_session() as second_session:
+        from app.database.models import User
+        one = await first_session.get(User, user.telegram_id)
+        two = await second_session.get(User, user.telegram_id)
+        first = SimpleNamespace(data="duel:abc123:go", message=make_message(), answer=AsyncMock())
+        second = SimpleNamespace(data="duel:abc123:go", message=make_message(), answer=AsyncMock())
+        await asyncio.gather(group_duel.duel_action(first, state, first_session, one, settings),
+                             group_duel.duel_action(second, state, second_session, two, settings))
+    assert provider.calls == 2  # два хода одного запуска, не четыре

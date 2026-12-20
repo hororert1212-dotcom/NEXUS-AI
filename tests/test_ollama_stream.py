@@ -76,3 +76,39 @@ async def test_stream_integrates_with_billing_and_history(session, user_factory,
     dialog = await get_active_dialog(session, user.telegram_id)
     history = await get_history(session, dialog.id)
     assert [item.content for item in history] == ["тест", "Привет"]
+
+
+async def test_live_cost_estimate_changes_but_final_uses_actual_usage(session, user_factory, settings, monkeypatch):
+    from decimal import Decimal
+    from sqlalchemy import select
+    from app.ai import router, registry
+    from app.ai.providers.base import ChatResult, Usage
+    from app.database.models import AIModel, Provider
+    from app.services.chat_service import handle_text
+
+    user = await user_factory(user_id=8230, credits="1000")
+    provider = (await session.execute(select(Provider).where(Provider.name == "ollama"))).scalar_one()
+    provider.enabled = True
+    model = AIModel(provider_id=provider.id, slug="qwen-estimate", display_name="Qwen", enabled=True)
+    session.add(model)
+    await session.flush()
+    async def pick(*args, **kwargs):
+        return model, provider, "user_choice"
+    class FakeStream:
+        async def chat(self, *args, **kwargs):
+            raise AssertionError("Ожидался поток")
+        async def chat_stream(self, model, messages, *, on_delta, **kwargs):
+            on_delta("а" * 30)
+            on_delta("б" * 30)
+            return ChatResult(text="а" * 30 + "б" * 30, usage=Usage(tokens_in=100, tokens_out=50), latency_ms=5)
+    monkeypatch.setattr(router, "pick_model", pick)
+    monkeypatch.setattr(registry, "get_adapter", lambda *args: FakeStream())
+    estimates, reserves = [], []
+    outcome = await handle_text(session, user, settings, "тест", on_delta=lambda _: None,
+                                on_reserved=lambda model, reserve: reserves.append(reserve),
+                                on_estimate=lambda tin, tout, cost: estimates.append((tin, tout, cost)))
+    assert outcome.ok and len(reserves) == 1
+    assert [row[1] for row in estimates] == [0, 10, 20]
+    assert estimates[0][2] < estimates[-1][2]
+    assert outcome.credits_spent == Decimal("1.500")  # фактические 150 токенов, 10 NC/1000
+    assert estimates[-1][2] != outcome.credits_spent

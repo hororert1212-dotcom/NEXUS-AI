@@ -362,6 +362,22 @@ class GroupSettings(Base):
     payer_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="sender")
 
 
+class GroupAccountLink(Base):
+    """Пользователь подтвердил /start в личном чате с этим ботом."""
+    __tablename__ = "group_account_links"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.telegram_id", ondelete="CASCADE"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class GroupModelSetting(Base):
+    """Общая выбранная модель группы; отсутствие строки означает глобальную модель."""
+    __tablename__ = "group_model_settings"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    model_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("ai_models.id", ondelete="SET NULL"), nullable=True)
+
+
 class GroupDialog(Base):
     """Отдельный контекст каждого участника в каждой группе."""
     __tablename__ = "group_dialogs"

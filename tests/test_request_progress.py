@@ -78,7 +78,7 @@ async def test_stream_progress_turns_into_final_answer(monkeypatch):
     monkeypatch.setattr(request_progress, "INTERVAL", 0.01)
     status = SimpleNamespace(edit_text=AsyncMock())
     target = SimpleNamespace(answer=AsyncMock(return_value=status))
-    async def operation(reserve, delta):
+    async def operation(reserve, delta, estimate):
         reserve("Qwen", Decimal("10"))
         delta("Привет, ")
         await asyncio.sleep(0.025)
@@ -94,7 +94,7 @@ async def test_stream_progress_turns_into_final_answer(monkeypatch):
 async def test_stream_edit_failure_falls_back_to_normal_delivery():
     status = SimpleNamespace(edit_text=AsyncMock(side_effect=RuntimeError("Telegram error")))
     target = SimpleNamespace(answer=AsyncMock(return_value=status))
-    async def operation(reserve, delta):
+    async def operation(reserve, delta, estimate):
         delta("ответ")
         return ChatOutcome(ok=True, text="ответ")
     outcome = await request_progress.run_with_progress(target, operation, streaming=True)
@@ -123,7 +123,7 @@ async def test_telegram_rate_limit_pauses_updates_without_losing_answer(monkeypa
     status = SimpleNamespace(edit_text=AsyncMock(side_effect=limited))
     target = SimpleNamespace(answer=AsyncMock(return_value=status))
 
-    async def operation(reserve, delta):
+    async def operation(reserve, delta, estimate):
         delta("Часть ответа")
         await asyncio.sleep(0.05)
         return ChatOutcome(ok=True, text="Полный ответ", credits_spent=Decimal("1"))
@@ -132,3 +132,24 @@ async def test_telegram_rate_limit_pauses_updates_without_losing_answer(monkeypa
     assert result.ok and result.text == "Полный ответ"
     assert not result.first_part_delivered  # обработчик отправит ответ обычным сообщением
     assert status.edit_text.await_count == 1
+
+
+async def test_stream_displays_live_estimate_separately_from_reserve(monkeypatch):
+    monkeypatch.setattr(request_progress, "INTERVAL", 0.01)
+    status = SimpleNamespace(edit_text=AsyncMock())
+    target = SimpleNamespace(answer=AsyncMock(return_value=status))
+
+    async def operation(reserve, delta, estimate):
+        reserve("Qwen", Decimal("20"))
+        estimate(100, 0, Decimal("1"))
+        await asyncio.sleep(0.025)
+        delta("ответ")
+        estimate(100, 20, Decimal("1.2"))
+        await asyncio.sleep(0.025)
+        return ChatOutcome(ok=True, text="ответ", credits_spent=Decimal("1.15"))
+
+    outcome = await request_progress.run_with_progress(target, operation, streaming=True)
+    updates = [call.args[0] for call in status.edit_text.await_args_list]
+    assert any("Резерв: 20" in value and "Сейчас примерно: 1 NC" in value for value in updates)
+    assert any("Сейчас примерно: 1.2 NC" in value for value in updates)
+    assert outcome.credits_spent == Decimal("1.15")

@@ -124,6 +124,8 @@ async def test_group_non_admin_cannot_change_mode(session, user_factory, setting
 
 async def test_group_message_uses_group_history_not_personal(session, user_factory, settings, fake_provider):
     user = await user_factory(user_id=8107, credits="1000")
+    from app.services.group_accounts import link_private_account
+    await link_private_account(session, user.telegram_id)
     personal = await history.new_dialog(session, user)
     await history.append_exchange(session, personal, "личный секрет", "личный ответ")
     personal_id = personal.id
@@ -188,3 +190,158 @@ async def test_auth_blocks_group_user_and_reports_reason(session, user_factory, 
     await middleware(handler, event, {})
     handler.assert_not_awaited()
     assert "Причина: тест" in answer.await_args.args[1]
+
+
+async def test_private_start_links_same_telegram_id(session, user_factory, settings, monkeypatch):
+    from app.database.models import GroupAccountLink
+    from app.handlers import start
+    user = await user_factory(user_id=8210)
+    show_menu = AsyncMock()
+    monkeypatch.setattr(start, "show_menu", show_menu)
+    message = SimpleNamespace(chat=SimpleNamespace(type="private"))
+    await start.cmd_start(message, session, user, settings)
+    await start.cmd_start(message, session, user, settings)
+    assert await session.get(GroupAccountLink, user.telegram_id) is not None
+    assert show_menu.await_count == 2
+
+
+async def test_unlinked_user_cannot_spend_in_group(session, user_factory, settings, fake_provider):
+    user = await user_factory(user_id=8211, credits="1000")
+    bot = SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(id=999, username="TestBot")))
+    message = SimpleNamespace(chat=SimpleNamespace(id=-4000), from_user=SimpleNamespace(id=user.telegram_id, is_bot=False),
+                              sender_chat=None, text="/ai привет", bot=bot, reply_to_message=None, answer=AsyncMock())
+    await groups.group_message(message, session, user, settings)
+    assert not fake_provider.calls
+    assert "/start" in message.answer.await_args.args[0]
+    await session.refresh(user)
+    assert Decimal(user.credits) == Decimal("1000")
+
+
+async def test_group_model_selected_and_used(session, user_factory, settings, fake_provider):
+    from app.services.group_accounts import link_private_account
+    from app.handlers.group_duel import _available_models
+    from app.database.models import GroupModelSetting
+    owner = await user_factory(user_id=settings.owner_id, credits="1000")
+    await link_private_account(session, owner.telegram_id)
+    models = await _available_models(session, owner, settings)
+    selected = models[-1]
+    cb = make_callback(-4000, owner.telegram_id, f"g:model:{selected.id}")
+    cb.message.answer = AsyncMock()
+    await groups.group_model_select(cb, session, owner, settings)
+    assert (await session.get(GroupModelSetting, -4000)).model_id == selected.id
+    bot = SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(id=999, username="TestBot")))
+    status = SimpleNamespace(edit_text=AsyncMock())
+    message = SimpleNamespace(chat=SimpleNamespace(id=-4000), from_user=SimpleNamespace(id=owner.telegram_id, is_bot=False),
+                              sender_chat=None, text="/ai привет", bot=bot, reply_to_message=None, answer=AsyncMock(return_value=status))
+    await groups.group_message(message, session, owner, settings)
+    assert fake_provider.calls[-1][0] == selected.slug
+
+
+async def test_admin_cannot_switch_group_model_when_owner_pays(session, user_factory, settings):
+    from app.handlers.group_duel import _available_models
+    from app.database.models import GroupModelSetting
+    admin = await user_factory(user_id=8212, plan="pro")
+    models = await _available_models(session, admin, settings)
+    session.add(GroupSettings(chat_id=-4000, response_mode="mention", payer_mode="owner"))
+    await session.commit()
+    cb = make_callback(-4000, admin.telegram_id, f"g:model:{models[0].id}")
+    cb.message.answer = AsyncMock()
+    await groups.group_model_select(cb, session, admin, settings)
+    assert await session.get(GroupModelSetting, -4000) is None
+    assert "только он" in cb.answer.await_args.args[0]
+
+
+async def test_bot_welcomes_when_added():
+    bot = SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(username="TestBot")), send_message=AsyncMock())
+    event = SimpleNamespace(old_chat_member=SimpleNamespace(status="left"), new_chat_member=SimpleNamespace(status="member"),
+                            chat=SimpleNamespace(id=-4000), bot=bot)
+    await groups.on_added_to_group(event)
+    text = bot.send_message.await_args.args[1]
+    assert "/start" in text and "/ai" in text and "/group_settings" in text and "/duel" in text
+
+
+async def test_old_sqlite_schema_keeps_settings_when_new_tables_created(tmp_path):
+    import sqlite3
+    from app.database.session import dispose_db, init_db, set_engine
+
+    path = tmp_path / "existing.db"
+    with sqlite3.connect(path) as con:
+        con.execute("CREATE TABLE group_settings (chat_id BIGINT PRIMARY KEY, response_mode VARCHAR(16) NOT NULL, payer_mode VARCHAR(16) NOT NULL)")
+        con.execute("INSERT INTO group_settings VALUES (-77, 'all', 'sender')")
+    set_engine(f"sqlite+aiosqlite:///{path}")
+    try:
+        await init_db()
+    finally:
+        await dispose_db()
+    with sqlite3.connect(path) as con:
+        assert con.execute("SELECT response_mode, payer_mode FROM group_settings WHERE chat_id = -77").fetchone() == ("all", "sender")
+        tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert {"group_model_settings", "group_account_links"} <= tables
+
+
+async def test_all_mode_ignores_unlinked_ordinary_messages_without_spam(session, user_factory, settings, fake_provider):
+    user = await user_factory(user_id=8240, credits="1000")
+    session.add(GroupSettings(chat_id=-4000, response_mode="all", payer_mode="sender"))
+    await session.commit()
+    bot = SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(id=999, username="TestBot")))
+    message = SimpleNamespace(chat=SimpleNamespace(id=-4000), from_user=SimpleNamespace(id=user.telegram_id, is_bot=False),
+                              sender_chat=None, text="обычное сообщение", bot=bot, reply_to_message=None, answer=AsyncMock())
+    await groups.group_message(message, session, user, settings)
+    message.answer.assert_not_awaited()
+    assert not fake_provider.calls
+
+
+async def test_queued_group_request_rechecks_payer_after_wait(session, user_factory, settings, fake_provider):
+    import asyncio
+    from app.database.session import create_session
+    from app.services.group_accounts import link_private_account
+
+    owner = await user_factory(user_id=settings.owner_id, credits="1000")
+    sender = await user_factory(user_id=8241, credits="1000")
+    await link_private_account(session, sender.telegram_id)
+    session.add(GroupSettings(chat_id=-4000, response_mode="mention", payer_mode="owner"))
+    await session.commit()
+    bot = SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(id=999, username="TestBot")))
+    status = SimpleNamespace(edit_text=AsyncMock())
+    message = SimpleNamespace(chat=SimpleNamespace(id=-4000), from_user=SimpleNamespace(id=sender.telegram_id, is_bot=False),
+                              sender_chat=None, text="/ai вопрос", bot=bot, reply_to_message=None, answer=AsyncMock(return_value=status))
+    lock = groups._group_lock(-4000, sender.telegram_id)
+    await lock.acquire()
+    try:
+        async with create_session() as request_session:
+            queued_user = await request_session.get(User, sender.telegram_id)
+            task = asyncio.create_task(groups.group_message(message, request_session, queued_user, settings))
+            await asyncio.sleep(0.05)
+            config = await session.get(GroupSettings, -4000, populate_existing=True)
+            config.payer_mode = "sender"
+            await session.commit()
+            lock.release()
+            await task
+    finally:
+        if lock.locked():
+            lock.release()
+    await session.refresh(owner)
+    await session.refresh(sender)
+    assert Decimal(owner.credits) == Decimal("1000")
+    assert Decimal(sender.credits) < Decimal("1000")
+
+
+async def test_deleted_group_model_does_not_silently_fall_back(session, user_factory, settings, fake_provider):
+    from app.database.models import AIModel, GroupModelSetting
+    from app.services.group_accounts import link_private_account
+
+    owner = await user_factory(user_id=settings.owner_id, credits="1000")
+    await link_private_account(session, owner.telegram_id)
+    model = (await session.execute(select(AIModel))).scalars().first()
+    session.add(GroupModelSetting(chat_id=-4000, model_id=model.id))
+    await session.commit()
+    await session.delete(model)
+    await session.commit()
+    selection = await session.get(GroupModelSetting, -4000, populate_existing=True)
+    assert selection is not None and selection.model_id is None
+    bot = SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(id=999, username="TestBot")))
+    message = SimpleNamespace(chat=SimpleNamespace(id=-4000), from_user=SimpleNamespace(id=owner.telegram_id, is_bot=False),
+                              sender_chat=None, text="/ai привет", bot=bot, reply_to_message=None, answer=AsyncMock())
+    await groups.group_message(message, session, owner, settings)
+    assert not fake_provider.calls
+    assert "недоступна" in message.answer.await_args.args[0]

@@ -9,6 +9,7 @@ def setup_routers() -> Router:
         chat,
         documents,
         groups,
+        group_duel,
         media,
         payments,
         profile,
@@ -37,6 +38,7 @@ def setup_routers() -> Router:
 
     root = Router(name="root")
     # Порядок важен: специфичные роутеры раньше общих
+    root.include_router(group_duel.router)   # диалог моделей до группового обработчика
     root.include_router(groups.router)        # изоляция групп до личных хендлеров
     root.include_router(payments.router)      # платежи, pre_checkout
     root.include_router(start.router)         # /start, меню

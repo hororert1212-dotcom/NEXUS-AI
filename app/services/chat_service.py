@@ -96,8 +96,11 @@ async def handle_text(
     max_user_text: int = MAX_USER_TEXT,
     on_reserved: Optional[Callable[[str, Decimal], None]] = None,
     on_delta: Optional[Callable[[str], None]] = None,
+    on_estimate: Optional[Callable[[int, int, Decimal], None]] = None,
     dialog_override: Optional[Dialog] = None,
     payer_id: Optional[int] = None,
+    stateless_messages: Optional[list[ChatMessage]] = None,
+    require_preferred: bool = False,
 ) -> ChatOutcome:
     """Полный цикл текстового AI-запроса."""
     text = (text or "").strip()
@@ -114,6 +117,8 @@ async def handle_text(
     )
     if model is None or provider is None:
         return ChatOutcome(ok=False, error_kind="no_model", user_error=reason)
+    if require_preferred and preferred_slug and model.slug != preferred_slug:
+        return ChatOutcome(ok=False, error_kind="no_model", user_error="Выбранная модель недоступна для вашего тарифа или провайдера.")
 
     # Резерв пятичасового лимита (атомарно)
     try:
@@ -124,10 +129,14 @@ async def handle_text(
     await session.commit()  # фиксируем резерв до сетевого вызова
 
     # Резерв AI-кредитов (по оценке стоимости)
-    dialog = dialog_override or await history.get_or_create_active(session, user)
-    messages = await history.build_messages(
-        session, dialog, text[:max_user_text], settings.ai_max_history
-    )
+    dialog = None
+    if stateless_messages is None:
+        dialog = dialog_override or await history.get_or_create_active(session, user)
+        messages = await history.build_messages(
+            session, dialog, text[:max_user_text], settings.ai_max_history
+        )
+    else:
+        messages = stateless_messages
     est_in = sum(
         pricing.estimate_tokens(m.content if isinstance(m.content, str) else "")
         for m in messages
@@ -190,6 +199,25 @@ async def handle_text(
     if on_reserved is not None:
         on_reserved(model.display_name, reserved_credits)
 
+    output_chars = 0
+    def report_estimate() -> None:
+        if on_estimate is not None:
+            output_tokens = max(1, output_chars // 3) if output_chars else 0
+            _, estimate = pricing.charge_for_model(model, est_in, output_tokens, 0, nc_rate, settings)
+            try:
+                on_estimate(est_in, output_tokens, estimate)
+            except Exception:
+                logger.debug("Не удалось обновить оценку стоимости", exc_info=True)
+
+    def report_delta(chunk: str) -> None:
+        nonlocal output_chars
+        output_chars += len(chunk)
+        if on_delta is not None:
+            on_delta(chunk)
+        report_estimate()
+
+    report_estimate()
+
     # Запрос к провайдеру
     import time
 
@@ -200,7 +228,7 @@ async def handle_text(
         stream_args = {}
         if provider.name == "ollama" and on_delta is not None and callable(getattr(adapter, "chat_stream", None)):
             chat_method = adapter.chat_stream
-            stream_args["on_delta"] = on_delta
+            stream_args["on_delta"] = report_delta
         result = await chat_method(
             model.slug,
             messages,
@@ -283,16 +311,17 @@ async def handle_text(
         )
 
     # Сохраняем историю и статистику
-    await history.append_exchange(
-        session,
-        dialog,
-        text[:max_user_text],
-        answer,
-        model_slug=model.slug,
-        tokens_in=result.usage.tokens_in,
-        tokens_out=result.usage.tokens_out,
-        credits_spent=spent,
-    )
+    if dialog is not None:
+        await history.append_exchange(
+            session,
+            dialog,
+            text[:max_user_text],
+            answer,
+            model_slug=model.slug,
+            tokens_in=result.usage.tokens_in,
+            tokens_out=result.usage.tokens_out,
+            credits_spent=spent,
+        )
     await usage_service.record_success(
         session,
         user=user,
@@ -311,7 +340,7 @@ async def handle_text(
         ok=True,
         text=answer,
         model=model,
-        dialog_id=dialog.id,
+        dialog_id=dialog.id if dialog else None,
         credits_spent=spent,
         latency_ms=result.latency_ms,
         tokens_in=result.usage.tokens_in,

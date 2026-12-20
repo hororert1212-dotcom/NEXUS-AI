@@ -3,14 +3,15 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import datetime
 from typing import Optional
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from sqlalchemy import select, update
 
 from app.config import Settings
-from app.database.models import AIModel, Dialog, GroupDialog, GroupSettings, User
+from app.database.models import AIModel, Dialog, GroupAccountLink, GroupDialog, GroupModelSetting, GroupSettings, Provider, User
 from app.services import chat_service
 from app.utils.request_progress import STREAM_PART_LIMIT, run_with_progress
 from app.utils.text import split_message
@@ -42,6 +43,7 @@ def _settings_keyboard(config: GroupSettings, owner: bool) -> InlineKeyboardMark
     rows = [
         [InlineKeyboardButton(text=f"Ответы: {mode}", callback_data="g:mode")],
         [InlineKeyboardButton(text=f"Оплата: {payer}" + ("" if owner else " 🔒"), callback_data="g:payer")],
+        [InlineKeyboardButton(text="🤖 Модель группы", callback_data="g:models:0")],
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -52,12 +54,16 @@ async def _show_settings(message: Message, session, settings: Settings, user_id:
         config = GroupSettings(chat_id=message.chat.id, response_mode="mention", payer_mode="sender")
         session.add(config)
         await session.flush()
+    chosen = await session.get(GroupModelSetting, message.chat.id)
+    model = await session.get(AIModel, chosen.model_id) if chosen and chosen.model_id is not None else None
+    model_label = model.display_name if model else ("удалена — выберите другую" if chosen else "глобальная по умолчанию")
     await message.answer(
+        f"⚙️ Модель группы: {model_label}\n\n"
         "⚙️ Настройки этой группы\n\n"
         "По обращению: /ai вопрос, ответ боту или @упоминание. "
         "При режиме всех сообщений бот может отвечать на каждую полученную реплику и расходовать NC.\n\n"
         "Групповая история каждого участника отделена от личных диалогов. "
-        "Переключать оплату может только владелец бота.\n\n"
+        "Переключать оплату может только владелец бота. Если платит владелец, только он меняет модель группы и запускает диалог двух ИИ.\n\n"
         "Для обычных @упоминаний и всех сообщений может понадобиться отключить Privacy Mode в @BotFather. "
         "Команда /ai и ответы боту работают при включённом Privacy Mode.",
         reply_markup=_settings_keyboard(config, user_id == settings.owner_id),
@@ -123,6 +129,9 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
         name, _, target = first[1:].partition("@")
         if target and target.lower() != username.lower():
             return
+        if name.lower() == "start":
+            await _send_welcome(message.chat.id, message.bot, username)
+            return
         if name.lower() == "group_settings":
             if await _is_admin(message.bot, message.chat.id, user.telegram_id, settings.owner_id):
                 await _show_settings(message, session, settings, user.telegram_id)
@@ -132,6 +141,9 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
     config = await session.get(GroupSettings, message.chat.id)
     mode = config.response_mode if config else "mention"
     reply = message.reply_to_message
+    if reply and (reply.text or "").startswith("📝 Тема диалога ИИ:"):
+        await message.answer("Это приглашение для темы диалога. Откройте /duel заново, если меню устарело.")
+        return
     reply_to_bot = bool(reply and reply.from_user and reply.from_user.id == me.id)
     prompt = _directed_text(text, username, reply_to_bot, mode)
     if prompt is None:
@@ -139,18 +151,58 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
     if not prompt:
         await message.answer("Напишите вопрос после /ai или ответьте на сообщение бота.")
         return
-    payer = settings.owner_id if config and config.payer_mode == "owner" else user.telegram_id
-    if not payer or await session.get(User, payer) is None:
-        await message.answer("⚠️ Плательщик не найден. Владелец должен сначала открыть бота в личном чате.")
+    if await session.get(GroupAccountLink, user.telegram_id) is None:
+        # В режиме всех сообщений не засыпаем участников просьбами о привязке.
+        if _directed_text(text, username, reply_to_bot, "mention") is None:
+            return
+        link = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text="🔗 Открыть бота и нажать /start", url=f"https://t.me/{username}?start=group"
+        )]]) if username else None
+        await message.answer("🔗 Сначала откройте бота в личном чате и нажмите /start. "
+                             "Там используется тот же Telegram ID и баланс NC.", reply_markup=link)
         return
+    # Не держим снимок SQLite, пока ждём предыдущий запрос пользователя.
+    await session.commit()
     async with _group_lock(message.chat.id, user.telegram_id):
+        await session.refresh(user)
+        if user.blocked_until and user.blocked_until > datetime.utcnow():
+            await message.answer("⛔ Доступ временно заблокирован.")
+            return
+        if await session.get(GroupAccountLink, user.telegram_id, populate_existing=True) is None:
+            await message.answer("🔗 Сначала откройте бота в личном чате и нажмите /start.")
+            return
+        config = await session.get(GroupSettings, message.chat.id, populate_existing=True)
+        current_mode = config.response_mode if config else "mention"
+        if _directed_text(text, username, reply_to_bot, current_mode) is None:
+            return
+        selected = await session.get(GroupModelSetting, message.chat.id, populate_existing=True)
+        selected_model = await session.get(AIModel, selected.model_id, populate_existing=True) if selected and selected.model_id is not None else None
+        if selected and not selected_model:
+            await message.answer("⚠️ Модель группы недоступна. Администратор может выбрать другую через /group_settings.")
+            return
+        if selected_model:
+            from app.ai import registry
+            from app.services.limits import effective_plan
+            provider = await session.get(Provider, selected_model.provider_id, populate_existing=True)
+            try:
+                registry.ensure_access(selected_model, effective_plan(user, settings).value)
+            except registry.ModelAccessError:
+                await message.answer("🔒 Модель группы недоступна на вашем тарифе. Откройте бота в личном чате.")
+                return
+            if provider is None or not registry.model_usable(selected_model, provider, settings):
+                await message.answer("⚠️ Модель группы недоступна. Администратор может выбрать другую через /group_settings.")
+                return
+        payer = settings.owner_id if config and config.payer_mode == "owner" else user.telegram_id
+        if not payer or await session.get(User, payer, populate_existing=True) is None:
+            await message.answer("⚠️ Плательщик не найден. Владелец должен сначала открыть бота в личном чате.")
+            return
         dialog = await _get_group_dialog(session, message.chat.id, user.telegram_id)
         await session.commit()
         outcome = await run_with_progress(
             message,
-            lambda on_reserved, on_delta: chat_service.handle_text(
-                session, user, settings, prompt, kind="group_chat", preferred_slug=dialog.model_slug,
-                dialog_override=dialog, payer_id=payer, on_reserved=on_reserved, on_delta=on_delta,
+            lambda on_reserved, on_delta, on_estimate: chat_service.handle_text(
+                session, user, settings, prompt, kind="group_chat", preferred_slug=selected_model.slug if selected_model else None,
+                dialog_override=dialog, payer_id=payer, require_preferred=bool(selected_model), on_reserved=on_reserved, on_delta=on_delta, on_estimate=on_estimate,
             ),
             streaming=True,
         )
@@ -211,6 +263,128 @@ async def group_settings_callback(callback: CallbackQuery, session=None, user: O
     await session.refresh(config)
     await callback.answer("Настройка сохранена")
     await callback.message.edit_reply_markup(reply_markup=_settings_keyboard(config, user.telegram_id == settings.owner_id))
+
+
+async def _model_choices(session, settings: Settings):
+    from app.ai import registry
+    rows = (await session.execute(
+        select(AIModel, Provider).join(Provider, AIModel.provider_id == Provider.id)
+        .order_by(AIModel.priority, AIModel.id)
+    )).all()
+    return [(model, provider) for model, provider in rows
+            if registry.model_usable(model, provider, settings)]
+
+
+@router.callback_query(F.data.startswith("g:models:"))
+async def group_model_list(callback: CallbackQuery, session=None, user: Optional[User] = None, settings: Optional[Settings] = None) -> None:
+    if not user or not session or not settings or not callback.message:
+        await callback.answer("Действие недоступно", show_alert=True)
+        return
+    if not await _is_admin(callback.bot, callback.message.chat.id, user.telegram_id, settings.owner_id):
+        await callback.answer("Модель группы выбирает администратор", show_alert=True)
+        return
+    try:
+        page = max(0, int(callback.data.rsplit(":", 1)[-1]))
+    except ValueError:
+        await callback.answer("Некорректная страница", show_alert=True)
+        return
+    choices = await _model_choices(session, settings)
+    pages = max(1, (len(choices) + 7) // 8)
+    page = min(page, pages - 1)
+    rows = [[InlineKeyboardButton(text=m.display_name, callback_data=f"g:model:{m.id}")]
+            for m, _ in choices[page * 8:(page + 1) * 8]]
+    nav = []
+    if page:
+        nav.append(InlineKeyboardButton(text="⬅️", callback_data=f"g:models:{page - 1}"))
+    if page + 1 < pages:
+        nav.append(InlineKeyboardButton(text="➡️", callback_data=f"g:models:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append([InlineKeyboardButton(text="По умолчанию", callback_data="g:model:0")])
+    await callback.answer()
+    await callback.message.answer(
+        f"🤖 Модель группы · {page + 1}/{pages}\n"
+        "Модель доступна участнику только при наличии доступа по его тарифу. "
+        "Каждый запрос расходует NC.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+
+
+@router.callback_query(F.data.startswith("g:model:"))
+async def group_model_select(callback: CallbackQuery, session=None, user: Optional[User] = None, settings: Optional[Settings] = None) -> None:
+    if not user or not session or not settings or not callback.message:
+        await callback.answer("Действие недоступно", show_alert=True)
+        return
+    chat_id = callback.message.chat.id
+    if not await _is_admin(callback.bot, chat_id, user.telegram_id, settings.owner_id):
+        await callback.answer("Модель группы выбирает администратор", show_alert=True)
+        return
+    try:
+        model_id = int(callback.data.rsplit(":", 1)[-1])
+    except ValueError:
+        await callback.answer("Некорректная модель", show_alert=True)
+        return
+    config = await session.get(GroupSettings, chat_id)
+    if config is None:
+        config = GroupSettings(chat_id=chat_id, response_mode="mention", payer_mode="sender")
+        session.add(config)
+        await session.flush()
+    if user.telegram_id != settings.owner_id:
+        # Атомарно проверяем режим оплаты и удерживаем запись до сохранения модели.
+        result = await session.execute(
+            update(GroupSettings).where(GroupSettings.chat_id == chat_id, GroupSettings.payer_mode == "sender")
+            .values(response_mode=GroupSettings.response_mode)
+        )
+        if not result.rowcount:
+            await session.rollback()
+            await callback.answer("При оплате владельцем модель группы меняет только он", show_alert=True)
+            return
+    selected = await session.get(GroupModelSetting, chat_id)
+    if model_id == 0:
+        if selected:
+            await session.delete(selected)
+        label = "глобальная по умолчанию"
+    else:
+        choices = await _model_choices(session, settings)
+        chosen = next((model for model, _ in choices if model.id == model_id), None)
+        if chosen is None:
+            await callback.answer("Модель недоступна", show_alert=True)
+            return
+        if selected:
+            selected.model_id = chosen.id
+        else:
+            session.add(GroupModelSetting(chat_id=chat_id, model_id=chosen.id))
+        label = chosen.display_name
+    await session.commit()
+    await callback.answer("Модель сохранена")
+    await callback.message.answer(f"✅ Модель группы: {label}. Применяется к следующим запросам.")
+
+
+async def _send_welcome(chat_id: int, bot, username: str) -> None:
+    rows = []
+    if username:
+        rows.append([InlineKeyboardButton(text="🔗 Открыть бота и нажать /start", url=f"https://t.me/{username}?start=group")])
+    rows.append([InlineKeyboardButton(text="🤝 Диалог двух ИИ", callback_data="duelnew")])
+    keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
+    await bot.send_message(chat_id,
+        "👋 Я NEXUS AI. Чтобы пользоваться мной в группе:\n"
+        "1. Откройте бота в личном чате и нажмите /start — баланс привязан к вашему Telegram ID.\n"
+        "2. Напишите /ai вопрос или ответьте на моё сообщение.\n"
+        "3. Администратор группы может открыть /group_settings и выбрать модель.\n"
+        "4. /duel — ограниченный диалог двух моделей с подтверждением расходов.\n\n"
+        "По умолчанию NC списываются с автора запроса. Ответ виден всем в группе; "
+        "ваш групповой контекст хранится отдельно от личного. "
+        "Для режима всех сообщений может понадобиться изменить Privacy Mode в @BotFather.",
+        reply_markup=keyboard, parse_mode=None)
+
+
+@router.my_chat_member(F.chat.type.in_({"group", "supergroup"}))
+async def on_added_to_group(event: ChatMemberUpdated) -> None:
+    old = event.old_chat_member.status
+    new = event.new_chat_member.status
+    if old in {"left", "kicked"} and new in {"member", "administrator"}:
+        me = await event.bot.me()
+        await _send_welcome(event.chat.id, event.bot, me.username or "")
 
 
 @router.callback_query()

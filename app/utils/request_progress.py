@@ -32,12 +32,17 @@ async def run_with_progress(
     model_name = None
     reserved = None
     preview = ""
+    current_estimate = None
     preview_clipped = False
     next_edit_at = 0.0
 
     def on_reserved(model: str, amount: Decimal) -> None:
         nonlocal model_name, reserved
         model_name, reserved = model, amount
+
+    def on_estimate(tokens_in: int, tokens_out: int, cost: Decimal) -> None:
+        nonlocal current_estimate
+        current_estimate = (tokens_in, tokens_out, cost)
 
     def on_delta(chunk: str) -> None:
         nonlocal preview, preview_clipped
@@ -58,7 +63,10 @@ async def run_with_progress(
             lines.append(f"Резерв: {reserved:g} NC (не итоговая стоимость)")
         else:
             lines.append("Расчёт резерва…")
-        lines.append("Итоговый расход станет известен после ответа.")
+        if current_estimate is not None:
+            tokens_in, tokens_out, cost = current_estimate
+            lines.append(f"Сейчас примерно: {cost:g} NC (вход ~{tokens_in}, выход ~{tokens_out} токенов)")
+        lines.append("Это оценка, итоговый расход станет известен после ответа.")
         if preview:
             lines.append("\n" + preview)
             if preview_clipped:
@@ -95,7 +103,7 @@ async def run_with_progress(
 
     updater = asyncio.create_task(update_loop()) if status is not None else None
     try:
-        outcome = await operation(on_reserved, on_delta) if streaming else await operation(on_reserved)
+        outcome = await operation(on_reserved, on_delta, on_estimate) if streaming else await operation(on_reserved)
     except BaseException:
         if updater is not None:
             updater.cancel()

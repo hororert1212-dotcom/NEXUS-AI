@@ -1,0 +1,362 @@
+"""Ограниченный диалог двух моделей в группе; явное подтверждение расходов."""
+from __future__ import annotations
+
+import asyncio
+import secrets
+import time
+from decimal import Decimal
+from datetime import datetime
+from typing import Optional
+
+from aiogram import F, Router
+from aiogram.filters import BaseFilter, Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import CallbackQuery, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from sqlalchemy import select
+
+from app.ai import registry
+from app.ai.providers.base import ChatMessage
+from app.config import Settings
+from app.database.models import AIModel, GroupAccountLink, GroupSettings, Provider, User
+from app.handlers.groups import _group_lock
+from app.services import chat_service
+from app.services.limits import effective_plan
+from app.utils.request_progress import STREAM_PART_LIMIT, run_with_progress
+from app.utils.text import split_message
+
+router = Router(name="group_duel")
+router.message.filter(F.chat.type.in_({"group", "supergroup"}))
+router.callback_query.filter(F.message.chat.type.in_({"group", "supergroup"}))
+MAX_TURNS = 6
+MAX_OUTPUT = 400
+TOPIC_LIMIT = 500
+# Номера приглашений не позволяют другим участникам случайно запустить AI-запрос ответом на них.
+_topic_prompts: dict[tuple[int, int], float] = {}
+
+
+class DuelStates(StatesGroup):
+    setup = State()
+    topic = State()
+    running = State()
+
+
+class IsTopicPromptReply(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        now = time.monotonic()
+        for key, expiration in list(_topic_prompts.items()):
+            if expiration <= now:
+                _topic_prompts.pop(key, None)
+        reply = message.reply_to_message
+        return bool(reply and (message.chat.id, reply.message_id) in _topic_prompts)
+
+
+async def _available_models(session, user: User, settings: Settings) -> list[AIModel]:
+    plan = effective_plan(user, settings).value
+    rows = (await session.execute(
+        select(AIModel, Provider).join(Provider, AIModel.provider_id == Provider.id)
+        .order_by(AIModel.priority, AIModel.id)
+    )).all()
+    available = []
+    for model, provider in rows:
+        if not registry.model_usable(model, provider, settings):
+            continue
+        try:
+            registry.ensure_access(model, plan)
+        except registry.ModelAccessError:
+            continue
+        available.append(model)
+    return available
+
+
+async def _payer_mode(session, chat_id: int) -> str:
+    config = await session.get(GroupSettings, chat_id, populate_existing=True)
+    return "owner" if config and config.payer_mode == "owner" else "sender"
+
+
+async def _show_menu(message: Message, session, state: FSMContext) -> None:
+    data = await state.get_data()
+    first = await session.get(AIModel, data["model_a"]) if data.get("model_a") else None
+    second = await session.get(AIModel, data["model_b"]) if data.get("model_b") else None
+    token = data["token"]
+    topic = data.get("topic") or "не задана"
+    mode = await _payer_mode(session, message.chat.id)
+    payer = "владелец бота" if mode == "owner" else "автор запуска"
+    rows = [
+        [InlineKeyboardButton(text="🤖 Выбрать первую модель", callback_data=f"duel:{token}:a:0")],
+        [InlineKeyboardButton(text="🤖 Выбрать вторую модель", callback_data=f"duel:{token}:b:0")],
+        [InlineKeyboardButton(text=f"🔁 Реплик: {data.get('turns', 4)}", callback_data=f"duel:{token}:turns")],
+        [InlineKeyboardButton(text="📝 Задать тему", callback_data=f"duel:{token}:topic")],
+        [InlineKeyboardButton(text="▶️ Проверить и продолжить", callback_data=f"duel:{token}:review")],
+        [InlineKeyboardButton(text="✖️ Отменить", callback_data=f"duel:{token}:cancel")],
+    ]
+    await message.answer(
+        "🤝 Диалог двух ИИ\n\n"
+        f"Модель 1: {first.display_name if first else 'не выбрана'}\n"
+        f"Модель 2: {second.display_name if second else 'не выбрана'}\n"
+        f"Тема: {topic}\nРеплик: {data.get('turns', 4)}\nПлательщик: {payer}\n\n"
+        "Каждая реплика — отдельный платный запрос и расход лимитов автора. "
+        "Перед началом потребуется подтверждение. Ответы и тема видны группе.",
+        parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+
+
+async def _begin(message: Message, session, user: User, state: FSMContext) -> None:
+    if await state.get_state() == DuelStates.running.state:
+        await message.answer("Диалог уже выполняется. Остановите его кнопкой под сообщением.")
+        return
+    if await session.get(GroupAccountLink, user.telegram_id) is None:
+        me = await message.bot.me()
+        rows = [[InlineKeyboardButton(text="Открыть бота и нажать /start", url=f"https://t.me/{me.username}?start=group")]] if me.username else []
+        await message.answer("Сначала откройте бота лично и нажмите /start — так мы используем ваш Telegram ID и баланс.",
+                             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
+        return
+    await state.clear()
+    await state.set_state(DuelStates.setup)
+    await state.update_data(token=secrets.token_hex(5), turns=4)
+    await _show_menu(message, session, state)
+
+
+@router.message(Command("duel", "ai_duel"))
+async def command_duel(message: Message, state: FSMContext, session=None, user: Optional[User] = None) -> None:
+    if session and user and message.from_user and not message.from_user.is_bot and not message.sender_chat:
+        await _begin(message, session, user, state)
+
+
+@router.callback_query(F.data == "duelnew")
+async def button_duel(callback: CallbackQuery, state: FSMContext, session=None, user: Optional[User] = None) -> None:
+    if not session or not user or not callback.message:
+        await callback.answer("Действие недоступно", show_alert=True)
+        return
+    await callback.answer()
+    await _begin(callback.message, session, user, state)
+
+
+@router.message(IsTopicPromptReply())
+async def receive_topic(message: Message, state: FSMContext, session=None, user: Optional[User] = None) -> None:
+    data = await state.get_data()
+    if (not user or not session or not message.reply_to_message or
+            data.get("prompt_id") != message.reply_to_message.message_id or
+            await state.get_state() != DuelStates.topic.state):
+        await message.answer("Тему задаёт участник, открывший это меню.")
+        return
+    topic = (message.text or "").strip()
+    if not topic or len(topic) > TOPIC_LIMIT:
+        await message.answer(f"Ответьте на приглашение текстом от 1 до {TOPIC_LIMIT} символов.")
+        return
+    _topic_prompts.pop((message.chat.id, message.reply_to_message.message_id), None)
+    await state.update_data(topic=topic, prompt_id=None)
+    await state.set_state(DuelStates.setup)
+    await _show_menu(message, session, state)
+
+
+def _selected_label(model: AIModel) -> str:
+    return model.display_name[:80]
+
+
+@router.callback_query(F.data.startswith("duel:"))
+async def duel_action(callback: CallbackQuery, state: FSMContext, session=None, user: Optional[User] = None, settings: Optional[Settings] = None) -> None:
+    if not session or not user or not settings or not callback.message:
+        await callback.answer("Действие недоступно", show_alert=True)
+        return
+    bits = callback.data.split(":")
+    if len(bits) < 3:
+        await callback.answer("Некорректная команда", show_alert=True)
+        return
+    token, action = bits[1], bits[2]
+    data = await state.get_data()
+    current = await state.get_state()
+    if data.get("token") != token or current not in {DuelStates.setup.state, DuelStates.topic.state, DuelStates.running.state}:
+        await callback.answer("Меню устарело или принадлежит другому участнику", show_alert=True)
+        return
+    if action == "stop" and current == DuelStates.running.state:
+        await state.update_data(cancel_requested=True)
+        await callback.answer("Остановлю после текущего ответа", show_alert=True)
+        return
+    if current == DuelStates.running.state:
+        await callback.answer("Диалог уже запущен", show_alert=True)
+        return
+    if action == "cancel":
+        await state.clear()
+        await callback.answer("Отменено")
+        return
+    if action in {"a", "b"}:
+        try:
+            page = max(0, int(bits[3]))
+        except (IndexError, ValueError):
+            await callback.answer("Ошибка выбора", show_alert=True)
+            return
+        choices = await _available_models(session, user, settings)
+        pages = max(1, (len(choices) + 7) // 8)
+        page = min(page, pages - 1)
+        rows = [[InlineKeyboardButton(text=_selected_label(model), callback_data=f"duel:{token}:pick{action}:{model.id}")]
+                for model in choices[page * 8:(page + 1) * 8]]
+        nav = []
+        if page:
+            nav.append(InlineKeyboardButton(text="⬅️", callback_data=f"duel:{token}:{action}:{page - 1}"))
+        if page + 1 < pages:
+            nav.append(InlineKeyboardButton(text="➡️", callback_data=f"duel:{token}:{action}:{page + 1}"))
+        if nav:
+            rows.append(nav)
+        if not rows:
+            await callback.answer("Нет доступных моделей для вашего тарифа", show_alert=True)
+            return
+        await callback.answer()
+        await callback.message.answer("Выберите модель:", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+        return
+    if action in {"picka", "pickb"}:
+        try:
+            model_id = int(bits[3])
+        except (IndexError, ValueError):
+            await callback.answer("Ошибка выбора", show_alert=True)
+            return
+        choices = await _available_models(session, user, settings)
+        if not any(model.id == model_id for model in choices):
+            await callback.answer("Модель недоступна", show_alert=True)
+            return
+        await state.update_data(**{"model_a" if action == "picka" else "model_b": model_id})
+        await state.set_state(DuelStates.setup)
+        await callback.answer("Выбрано")
+        await _show_menu(callback.message, session, state)
+        return
+    if action == "turns":
+        turns = {2: 4, 4: 6, 6: 2}.get(data.get("turns", 4), 4)
+        await state.update_data(turns=turns)
+        await callback.answer(f"Реплик: {turns}")
+        await _show_menu(callback.message, session, state)
+        return
+    if action == "topic":
+        now = time.monotonic()
+        for key, expiration in list(_topic_prompts.items()):
+            if expiration <= now:
+                _topic_prompts.pop(key, None)
+        previous = data.get("prompt_id")
+        if previous:
+            _topic_prompts.pop((callback.message.chat.id, previous), None)
+        if len(_topic_prompts) >= 2048:
+            await callback.answer("Слишком много ожидающих тем; попробуйте позже", show_alert=True)
+            return
+        await callback.answer()
+        prompt = await callback.message.answer(
+            f"📝 Тема диалога ИИ: ответьте на это сообщение (до {TOPIC_LIMIT} символов). Она будет видна группе.",
+            reply_markup=ForceReply(selective=False),
+        )
+        _topic_prompts[(callback.message.chat.id, prompt.message_id)] = time.monotonic() + 1800
+        await state.update_data(prompt_id=prompt.message_id)
+        await state.set_state(DuelStates.topic)
+        return
+    if action == "review":
+        choices = {model.id: model for model in await _available_models(session, user, settings)}
+        first, second = choices.get(data.get("model_a")), choices.get(data.get("model_b"))
+        turns = data.get("turns")
+        if not first or not second or first.id == second.id or turns not in {2, 4, 6} or not data.get("topic"):
+            await callback.answer("Выберите две разные доступные модели, тему и число реплик", show_alert=True)
+            return
+        mode = await _payer_mode(session, callback.message.chat.id)
+        if mode == "owner" and user.telegram_id != settings.owner_id:
+            await callback.answer("При оплате владельцем диалог двух ИИ запускает только владелец", show_alert=True)
+            return
+        payer = "владельца бота" if mode == "owner" else "автора запуска"
+        await state.update_data(confirmed_payer_mode=mode, confirmed_a=first.id, confirmed_b=second.id,
+                                confirmed_turns=turns, confirmed_topic=data["topic"])
+        rows = [[InlineKeyboardButton(text="✅ Подтверждаю запуск", callback_data=f"duel:{token}:go")],
+                [InlineKeyboardButton(text="Отмена", callback_data=f"duel:{token}:cancel")]]
+        await callback.answer()
+        await callback.message.answer(
+            f"Подтвердите: {turns} реплик ({turns} отдельных запросов), "
+            f"{first.display_name} ↔ {second.display_name}.\n"
+            f"Тема: {data['topic']}\nNC будут списываться с баланса {payer}; лимиты — автора запуска. "
+            "Каждый запрос резервирует NC отдельно. Можно остановить после текущего ответа.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode=None,
+        )
+        return
+    if action == "go":
+        # Блокировка закрывает повторные нажатия и другие запросы этого пользователя в группе.
+        await callback.answer("Запускаю проверку…")
+        await session.commit()  # пока ждём блокировку, не удерживаем старый снимок БД
+        async with _group_lock(callback.message.chat.id, user.telegram_id):
+            await session.refresh(user)
+            if user.blocked_until and user.blocked_until > datetime.utcnow():
+                await callback.message.answer("⛔ Доступ временно заблокирован.")
+                return
+            await _run_dialogue(callback.message, session, state, user, settings, token)
+        return
+    await callback.answer("Неизвестное действие", show_alert=True)
+
+
+async def _run_dialogue(message: Message, session, state: FSMContext, user: User, settings: Settings, token: str) -> None:
+    data = await state.get_data()
+    if await state.get_state() != DuelStates.setup.state or data.get("token") != token:
+        return
+    choices = {model.id: model for model in await _available_models(session, user, settings)}
+    first, second = choices.get(data.get("model_a")), choices.get(data.get("model_b"))
+    turns, topic = data.get("turns"), data.get("topic")
+    mode = await _payer_mode(session, message.chat.id)
+    if (not first or not second or first.id == second.id or turns not in {2, 4, 6}
+            or not isinstance(topic, str) or not topic or len(topic) > TOPIC_LIMIT
+            or mode != data.get("confirmed_payer_mode")
+            or data.get("model_a") != data.get("confirmed_a")
+            or data.get("model_b") != data.get("confirmed_b")
+            or turns != data.get("confirmed_turns") or topic != data.get("confirmed_topic")
+            or (mode == "owner" and user.telegram_id != settings.owner_id)
+            or await session.get(GroupAccountLink, user.telegram_id) is None):
+        await message.answer("Настройки изменились или модели недоступны. Откройте меню и подтвердите запуск заново.")
+        return
+    payer = settings.owner_id if mode == "owner" else user.telegram_id
+    if not payer or await session.get(User, payer) is None:
+        await message.answer("Плательщик не найден. Владелец должен открыть бота в личном чате.")
+        return
+    await state.set_state(DuelStates.running)
+    await state.update_data(cancel_requested=False)
+    stop = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⏹ Остановить после ответа", callback_data=f"duel:{token}:stop")]])
+    total = Decimal("0")
+    transcript: list[tuple[str, str]] = []
+    completed = 0
+    try:
+        await message.answer(f"🤝 Начинаю диалог на {turns} реплик. Остановить может автор запуска.", reply_markup=stop)
+        for index in range(turns):
+            current = await state.get_data()
+            if current.get("cancel_requested") or await _payer_mode(session, message.chat.id) != mode:
+                await message.answer("⏹ Диалог остановлен; новые запросы не отправляются.")
+                break
+            selected = first if index % 2 == 0 else second
+            await session.refresh(user)
+            await session.refresh(selected)
+            provider = await session.get(Provider, selected.provider_id, populate_existing=True)
+            try:
+                registry.ensure_access(selected, effective_plan(user, settings).value)
+            except registry.ModelAccessError:
+                await message.answer("⏹ Диалог остановлен: доступ к модели изменился.")
+                break
+            if (user.blocked_until and user.blocked_until > datetime.utcnow()) or provider is None or not registry.model_usable(selected, provider, settings):
+                await message.answer("⏹ Диалог остановлен: пользователь заблокирован или модель недоступна.")
+                break
+            if await session.get(GroupAccountLink, user.telegram_id, populate_existing=True) is None:
+                await message.answer("⏹ Диалог остановлен: привязка аккаунта недоступна.")
+                break
+            exchange = "\n\n".join(f"{name}: {answer}" for name, answer in transcript)
+            prompt = (f"Тема: {topic}\n" + (f"Предыдущие реплики:\n{exchange}\n" if exchange else "")
+                      + "Продолжи разговор с собеседником по теме. Кратко, не выдавай себя за него.")
+            messages = [ChatMessage(role="system", content="Ты участвуешь в диалоге двух ИИ. Отвечай на русском кратко и по теме."),
+                        ChatMessage(role="user", content=prompt)]
+            await message.answer(f"🗣 Реплика {index + 1}/{turns}: {selected.display_name}", parse_mode=None)
+            outcome = await run_with_progress(message,
+                lambda on_reserved, on_delta, on_estimate: chat_service.handle_text(
+                    session, user, settings, prompt, kind="group_duel", preferred_slug=selected.slug,
+                    require_preferred=True, stateless_messages=messages, payer_id=payer, max_tokens=MAX_OUTPUT,
+                    on_reserved=on_reserved, on_delta=on_delta, on_estimate=on_estimate),
+                streaming=True)
+            if not outcome.ok:
+                await message.answer(f"⚠️ Диалог остановлен: {outcome.user_error or 'ошибка запроса'}")
+                break
+            parts = split_message(outcome.text, limit=STREAM_PART_LIMIT) if outcome.first_part_delivered else split_message(outcome.text)
+            for part in parts[1:] if outcome.first_part_delivered else parts:
+                await message.answer(part, parse_mode=None)
+            total += outcome.credits_spent
+            completed += 1
+            transcript.append((selected.display_name, outcome.text[:4000]))
+            estimate_note = " (оценка)" if outcome.warnings else ""
+            await message.answer(f"💳 {selected.display_name}: −{outcome.credits_spent:g} NC{estimate_note}")
+        await message.answer(f"🏁 Диалог завершён: {completed}/{turns} реплик, списано {total:g} NC.")
+    finally:
+        await state.clear()

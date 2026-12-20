@@ -152,6 +152,9 @@ async def cmd_start(
     user: User,
     settings: Settings,
 ) -> None:
+    if message.chat.type == "private":
+        from app.services.group_accounts import link_private_account
+        await link_private_account(session, user.telegram_id)
     await show_menu(message, session, user, settings, edit=False)
 
 
