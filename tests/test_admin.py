@@ -90,3 +90,61 @@ async def test_api_pagination_routes_to_requested_page(monkeypatch):
     for data in ("a:api", "a:api:p:1", "a:api:p:0"):
         await providers_admin.cb_api(SimpleNamespace(data=data), None, None, None, None)
     assert calls == [0, 1, 0]
+
+
+async def test_provider_card_and_polza_actions_are_routed(session, user_factory, settings):
+    """Кнопка из реестра открывает карточку, действия попадают нужному провайдеру."""
+    from unittest.mock import AsyncMock
+    from sqlalchemy import select
+    from app.admin import providers as providers_admin
+    from app.database.models import Provider
+    from app.states import AdminStates
+    from app.keyboards.admin import api_list_kb
+
+    owner = await user_factory(user_id=settings.owner_id)
+    polza = (await session.execute(select(Provider).where(Provider.name == 'polza'))).scalar_one()
+    other = (await session.execute(select(Provider).where(Provider.name == 'openai'))).scalar_one()
+    class FakeMessage:
+        def __init__(self):
+            self.chat = SimpleNamespace(type='private')
+            self.edits = []
+            self.answers = []
+        async def edit_text(self, text, **kwargs):
+            self.edits.append((text, kwargs))
+        async def answer(self, text, **kwargs):
+            self.answers.append(text)
+    class FakeCallback:
+        def __init__(self, data):
+            self.data = data
+            self.message = FakeMessage()
+            self.answer = AsyncMock()
+    state = SimpleNamespace(clear=AsyncMock(), update_data=AsyncMock(), set_state=AsyncMock())
+    kb = api_list_kb([(polza.id, polza.display_name, polza.status)], 0, 1)
+    card = FakeCallback(kb.inline_keyboard[0][0].callback_data)
+    await providers_admin.cb_api(card, session, owner, settings, state)
+    assert card.message.edits and 'Polza.ai' in card.message.edits[0][0]
+    markup = card.message.edits[0][1]['reply_markup']
+    callbacks = [btn.callback_data for row in markup.inline_keyboard for btn in row]
+    assert f'a:api:{polza.id}:polza_key' in callbacks
+
+    key = FakeCallback(f'a:api:{polza.id}:polza_key')
+    await providers_admin.cb_api(key, session, owner, settings, state)
+    state.update_data.assert_awaited_once_with(polza_provider_id=polza.id)
+    state.set_state.assert_awaited_once_with(AdminStates.polza_key)
+    assert 'Отправьте ключ' in key.message.answers[0]
+
+    old_other = other.enabled
+    toggle = FakeCallback(f'a:api:{polza.id}:toggle')
+    was_enabled = polza.enabled
+    await providers_admin.cb_api(toggle, session, owner, settings, state)
+    assert polza.enabled is not was_enabled
+    assert other.enabled is old_other
+
+
+async def test_provider_invalid_callback_is_answered(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.admin import providers as providers_admin
+    monkeypatch.setattr(providers_admin, 'ensure_admin', AsyncMock(return_value=True))
+    callback = SimpleNamespace(data='a:api:not-a-number', answer=AsyncMock())
+    await providers_admin.cb_api(callback, None, None, None, None)
+    callback.answer.assert_awaited_once_with('Неверное действие подключения', show_alert=True)

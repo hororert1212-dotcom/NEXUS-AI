@@ -39,7 +39,7 @@ PAGE_SIZE = 6
 # a:api:<id>[:действие] (карточка подключения), a:api_add (FSM).
 
 
-@router.callback_query(F.data.startswith("a:api"))
+@router.callback_query(F.data.startswith("a:api") & (F.data != "a:api_key_skip"))
 async def cb_api(
     callback: CallbackQuery,
     session: "AsyncSession",
@@ -126,12 +126,15 @@ async def _dispatch(
 ) -> None:
     """Маршрутизация a:api:<id>[:action]."""
     try:
-        provider_id = int(parts[1])
+        if len(parts) < 3 or parts[0] != "a" or parts[1] != "api":
+            raise ValueError
+        provider_id = int(parts[2])
+        if provider_id <= 0 or len(parts) > 4:
+            raise ValueError
     except (IndexError, ValueError):
-        await _show_list(callback, session, user, settings, 0)
+        await callback.answer("Неверное действие подключения", show_alert=True)
         return
-    action = parts[2] if len(parts) > 2 else None
-    arg = parts[3] if len(parts) > 3 else None
+    action = parts[3] if len(parts) > 3 else None
 
     provider = await session.get(Provider, provider_id)
     if provider is None and action != "test":
