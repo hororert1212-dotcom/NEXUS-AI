@@ -7,7 +7,7 @@ from sqlalchemy import select
 from app.ai.capabilities import capabilities_of
 from app.database.models import Setting
 
-GROUP_LABELS = {'all': 'Все', 'chat': 'Текст', 'code': 'Код', 'image': 'Изображения'}
+GROUP_LABELS = {'all': 'Все', 'popular': 'Популярные · топ-20', 'chat': 'Текст', 'code': 'Код', 'image': 'Изображения'}
 CODE_TAGS = {'code', 'coding', 'programming', 'programming and code', 'код', 'программирование', 'разработка'}
 
 

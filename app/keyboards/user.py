@@ -87,13 +87,14 @@ def chat_kb(model_label: str = "AUTO") -> InlineKeyboardMarkup:
 
 
 def models_list_kb(
-    entries: list[tuple[int, str, bool, bool, bool]], page: int, total_pages: int, order: str = "default", group: str = "all", search_active: bool = False
+    entries: list[tuple[int, str, bool, bool, bool]], page: int, total_pages: int, order: str = "default", group: str = "all", search_active: bool = False, popular_ids: set[int] | None = None
 ) -> InlineKeyboardMarkup:
     """entries: (id, название, доступна, тариф разрешён, проверена)."""
     b = InlineKeyboardBuilder()
     for model_id, display, usable, allowed, verified in entries:
         mark = ("🟢" if verified else "✅") if usable else ("🔒" if not allowed else "⚙️")
-        b.button(text=f"{mark} {display}", callback_data=f"c:pickid:{model_id}")
+        star = "⭐ " if popular_ids and model_id in popular_ids else ""
+        b.button(text=f"{mark} {star}{display}", callback_data=f"c:pickid:{model_id}")
     nav = []
     if page > 0:
         nav.append(("⬅️", f"c:models:{page - 1}:{order}:{group}"))
@@ -101,7 +102,7 @@ def models_list_kb(
         nav.append(("➡️", f"c:models:{page + 1}:{order}:{group}"))
     for text, data in nav:
         b.button(text=text, callback_data=data)
-    for label, category in (("🌐 Все", "all"), ("💬 Текст", "chat"), ("💻 Код", "code"), ("🖼 Изображения", "image")):
+    for label, category in (("🌐 Все", "all"), ("⭐ Топ-20 популярных", "popular"), ("💬 Текст", "chat"), ("💻 Код", "code"), ("🖼 Изображения", "image")):
         b.button(text=label, callback_data=f"c:models:0:{order}:{category}")
     b.button(text="🔎 Поиск по названию", callback_data=f"c:model_search:{order}:{group}")
     if search_active:

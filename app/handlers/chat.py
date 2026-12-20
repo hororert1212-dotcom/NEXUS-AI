@@ -224,7 +224,7 @@ async def _show_models(
     query: str = "",
 ) -> None:
     from app.services.limits import effective_plan
-    from app.ai.model_sort import SORT_LABELS, sort_entries, availability_rank, verified_working
+    from app.ai.model_sort import SORT_LABELS, sort_entries, availability_rank, verified_working, top_popular_ids
     from app.ai.model_groups import GROUP_LABELS, groups_for_model, load_catalog_groups
     if order not in SORT_LABELS:
         order = "default"
@@ -233,20 +233,9 @@ async def _show_models(
     query = query.strip()[:80]
     plan = effective_plan(user, settings).value
     entries = await ai_router.list_for_user(session, plan, settings)
-    if query:
-        needle = query.casefold()
-        entries = [entry for entry in entries if needle in entry[0].display_name.casefold() or needle in entry[0].slug.casefold()]
-    if group != "all":
-        metadata = await load_catalog_groups(session)
-        entries = [entry for entry in entries if group in groups_for_model(entry[0], metadata)]
-    entries = await sort_entries(session, entries, settings, order)
-    popularity_updated = None
-    if order == "default":
-        from app.ai.polza_catalog import load_popularity
-        ranks, popularity_updated = await load_popularity(session)
-        # Только совпадающие ID из общего каталога Polza; неизвестные — после известных.
-        entries.sort(key=lambda entry: (ranks.get(entry[0].slug, len(ranks)), entry[0].display_name.casefold()))
-    # Локально не настроенные тарифы нельзя отмечать доступными.
+    from app.ai.polza_catalog import load_popularity
+    ranks, popularity_updated = await load_popularity(session)
+    # Оцениваем доступность до фильтра, чтобы топ-20 не менялся при поиске или переключении группы.
     from app.ai.pricing import PricingConfigurationError, is_polza, model_credit_rate
     checked_entries = []
     for model, provider, usable, allowed in entries:
@@ -258,8 +247,24 @@ async def _show_models(
         if model.status == "quota":
             usable = False
         checked_entries.append((model, provider, usable, allowed))
-    # Стабильная группировка сохраняет выбранную сортировку внутри каждого раздела.
-    entries = sorted(checked_entries, key=lambda e: availability_rank(e[0], e[2]))
+    popular_ids = top_popular_ids(checked_entries, ranks)
+    entries = checked_entries
+    if query:
+        needle = query.casefold()
+        entries = [entry for entry in entries if needle in entry[0].display_name.casefold() or needle in entry[0].slug.casefold()]
+    if group == "popular":
+        entries = [entry for entry in entries if entry[0].id in popular_ids]
+    elif group != "all":
+        metadata = await load_catalog_groups(session)
+        entries = [entry for entry in entries if group in groups_for_model(entry[0], metadata)]
+    entries = await sort_entries(session, entries, settings, order)
+    if order == "default":
+        entries.sort(key=lambda entry: (ranks.get(entry[0].slug, len(ranks)), entry[0].display_name.casefold()))
+    if order in ("input", "output"):
+        # Сначала топ-20, затем остальные; в каждой части доступные идут по выбранной цене.
+        entries.sort(key=lambda e: (e[0].id not in popular_ids, not e[2]))
+    else:
+        entries.sort(key=lambda e: (e[0].id not in popular_ids, availability_rank(e[0], e[2])))
     # (model, provider, usable, allowed)
     rows = [
         (m.id, m.display_name, usable, allowed, verified_working(m))
@@ -268,7 +273,7 @@ async def _show_models(
     total_pages = max(1, (len(rows) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = max(0, min(page, total_pages - 1))
     chunk = rows[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
-    markup = models_list_kb(chunk, page, total_pages, order, group, bool(query))
+    markup = models_list_kb(chunk, page, total_pages, order, group, bool(query), popular_ids)
     from app.ai.pricing import model_credit_rate
     from html import escape
     prices = []
@@ -290,7 +295,7 @@ async def _show_models(
             label = f"{in_rate:g} / {out_rate:g} NC за 1000 входных / выходных"
         prices.append(f"• {escape(model.display_name)}: {label}")
     if not prices:
-        prices.append("По вашему запросу модели не найдены.")
+        prices.append("Модели не найдены. Если рейтинг ещё не загружен, обновите каталог Polza в админке." if group == "popular" and not popularity_updated else "По вашему запросу модели не найдены.")
     sort_label = "популярность по Polza" if order == "default" else SORT_LABELS[order]
     query_text = f" · поиск: <code>{escape(query)}</code>" if query else ""
     group_note = ""
@@ -301,13 +306,16 @@ async def _show_models(
     if order == "default":
         popularity_note = (f"Порядок популярности каталога Polza от {escape(popularity_updated)}; это не мировой рейтинг. Неизвестные модели — после известных."
                            if popularity_updated else "Рейтинг Polza не загружен: попросите администратора обновить каталог. Порядок без рейтинга — по названию.")
+    elif order in ("input", "output"):
+        popularity_note = ("Сначала топ-20 доступных по Polza, затем остальные; внутри каждой части — по выбранной цене."
+                           if popularity_updated else "Рейтинг Polza не загружен: сортировка только по цене. Обновите каталог в админке.")
     else:
-        popularity_note = "Цены Polza проверяются перед запросом."
+        popularity_note = "Сначала топ-20 доступных по Polza, затем остальные." if popularity_updated else "Рейтинг Polza не загружен: обновите каталог в админке."
     text = (
         f"🤖 <b>Выбор нейросети</b> · {GROUP_LABELS[group]} · {sort_label}{query_text}\n"
         f"Найдено: {len(entries)} · страница {page + 1}/{total_pages}{group_note}\n"
         f"{popularity_note}\n\n"
-        "🟢 — ранее ответила или проверена, ✅ — настроена, но не проверена, 🔒 — не входит в тариф, ⚙️ — недоступна.\n"
+        "⭐ — топ-20 доступных по Polza; 🟢 — ранее ответила или проверена, ✅ — настроена, но не проверена, 🔒 — не входит в тариф, ⚙️ — недоступна.\n"
         "Все модели расходуют NC. AUTO сам выбирает модель и её тариф.\n"
         "Если провайдер не передал расход, используется приблизительная оценка.\n\n"
         + "\n".join(prices)

@@ -43,3 +43,11 @@ def availability_rank(model, usable):
     if not usable or model.status in ('down', 'quota'):
         return 2
     return 0 if verified_working(model) else 1
+
+
+def top_popular_ids(entries, ranks, limit=20):
+    """Доступные модели с подтверждённой позицией в каталоге Polza."""
+    candidates = [entry for entry in entries
+                  if entry[2] and entry[0].status not in ('down', 'quota') and entry[0].slug in ranks]
+    candidates.sort(key=lambda entry: ranks[entry[0].slug])
+    return {entry[0].id for entry in candidates[:limit]}

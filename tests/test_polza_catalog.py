@@ -222,6 +222,7 @@ async def test_user_list_prioritizes_working_then_available_preserving_sort(monk
     monkeypatch.setattr(chat.ai_router, 'list_for_user', AsyncMock(return_value=entries))
     monkeypatch.setattr(limits, 'effective_plan', lambda *args: SimpleNamespace(value='premium'))
     monkeypatch.setattr('app.ai.pricing.model_credit_rate', AsyncMock(return_value=Decimal('1')))
+    monkeypatch.setattr('app.ai.polza_catalog.load_popularity', AsyncMock(return_value=({}, None)))
     seen = []
     def keyboard(rows, *args):
         seen.extend(rows)

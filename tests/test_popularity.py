@@ -102,3 +102,84 @@ async def test_catalog_update_keeps_last_ranking_on_failure(session, user_factor
     await providers.cb_api(callback, session, owner, settings, None)
     assert await load_popularity(session) == old
     assert 'Рейтинг популярности не обновлён' in callback.message.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_top20_then_rest_each_sorted_by_price_and_top_group(monkeypatch):
+    from app.handlers import chat
+    from app.services import limits
+    from app.ai import model_sort
+    provider = SimpleNamespace(name='other', base_url='https://example.test')
+    entries, rates = [], {}
+    for i in range(1, 26):
+        slug = f'vendor/m{i:02d}'
+        model = SimpleNamespace(id=i, display_name=slug, slug=slug, status='ok',
+                                last_used_at=None, last_error=None, price_in=Decimal('1'),
+                                price_out=Decimal('2'))
+        entries.append((model, provider, True, True))
+        # Непопулярные дешевле всех, но должны идти после топ-20.
+        rates[slug] = Decimal(21 - i) if i <= 20 else Decimal(i - 20) / 100
+    ranks = {entry[0].slug: index for index, entry in enumerate(entries)}
+    async def rate(session, model): return rates[model.slug]
+    monkeypatch.setattr(chat.ai_router, 'list_for_user', AsyncMock(return_value=entries))
+    monkeypatch.setattr(limits, 'effective_plan', lambda *args: SimpleNamespace(value='premium'))
+    monkeypatch.setattr('app.ai.pricing.model_credit_rate', rate)
+    monkeypatch.setattr(model_sort, 'model_credit_rate', rate)
+    monkeypatch.setattr(polza_catalog, 'load_popularity', AsyncMock(return_value=(ranks, '2026-12-19T12:00:00+00:00')))
+    seen = []
+    monkeypatch.setattr(chat, 'models_list_kb', lambda rows, *args: seen.extend(rows))
+    event = SimpleNamespace(answer=AsyncMock())
+    for page in range(4):
+        await chat._show_models(event, None, None, SimpleNamespace(), page, 'input')
+    assert [row[0] for row in seen] == list(range(20, 0, -1)) + list(range(21, 26))
+    assert 'затем остальные' in event.answer.await_args.args[0]
+
+    seen.clear()
+    for page in range(3):
+        await chat._show_models(event, None, None, SimpleNamespace(), page, 'default', 'popular')
+    assert [row[0] for row in seen] == list(range(1, 21))
+    assert 'Найдено: 20' in event.answer.await_args.args[0]
+
+    # Поиск не пересчитывает топ и не продвигает непопулярную модель в группу.
+    seen.clear()
+    await chat._show_models(event, None, None, SimpleNamespace(), 0, 'default', 'popular', 'm25')
+    assert seen == []
+
+
+def test_top20_ignores_unavailable_and_unknown():
+    from app.ai.model_sort import top_popular_ids
+    entries = []
+    for i in range(25):
+        model = SimpleNamespace(id=i, slug=f'v/{i}', status='ok')
+        entries.append((model, None, i != 0, True))
+    ranks = {f'v/{i}': i for i in range(24)}
+    assert top_popular_ids(entries, ranks) == set(range(1, 21))
+
+
+@pytest.mark.asyncio
+async def test_no_popularity_ranking_has_empty_top_and_cost_sort(monkeypatch):
+    from app.handlers import chat
+    from app.services import limits
+    from app.ai import model_sort
+    provider = SimpleNamespace(name='other', base_url='https://example.test')
+    def item(i):
+        model = SimpleNamespace(id=i, display_name=str(i), slug=str(i), status='ok', last_used_at=None,
+                                last_error=None, price_in=Decimal('1'), price_out=Decimal('1'))
+        return (model, provider, True, True)
+    entries = [item(3), item(1), item(2)]
+    async def rate(session, model): return Decimal(model.id)
+    monkeypatch.setattr(chat.ai_router, 'list_for_user', AsyncMock(return_value=entries))
+    monkeypatch.setattr(limits, 'effective_plan', lambda *args: SimpleNamespace(value='premium'))
+    monkeypatch.setattr('app.ai.pricing.model_credit_rate', rate)
+    monkeypatch.setattr(model_sort, 'model_credit_rate', rate)
+    monkeypatch.setattr(polza_catalog, 'load_popularity', AsyncMock(return_value=({}, None)))
+    seen = []
+    monkeypatch.setattr(chat, 'models_list_kb', lambda rows, *args: seen.extend(rows))
+    event = SimpleNamespace(answer=AsyncMock())
+    await chat._show_models(event, None, None, SimpleNamespace(), 0, 'input')
+    assert [r[0] for r in seen] == [1, 2, 3]
+    assert 'Рейтинг Polza не загружен' in event.answer.await_args.args[0]
+    seen.clear()
+    await chat._show_models(event, None, None, SimpleNamespace(), 0, group='popular')
+    assert not seen
+    assert 'обновите каталог Polza' in event.answer.await_args.args[0]
