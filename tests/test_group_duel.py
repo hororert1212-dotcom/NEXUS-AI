@@ -436,3 +436,41 @@ async def test_stop_fourth_turn_preserves_completed_charges_and_memory(session, 
     assert len((await session.execute(select(GroupDuelMemory).where(GroupDuelMemory.user_id == user.telegram_id))).scalars().all()) == 3
     assert provider.calls == 4
     assert any("3/6" in (call.args[0] if call.args else "") for call in message.answer.await_args_list)
+
+
+async def test_duel_menu_updates_existing_message_and_keeps_topic_reply_flow(session, user_factory, settings):
+    from app.utils.group_menu import show_menu
+    user = await user_factory(user_id=settings.owner_id, credits="1000")
+    await link_private_account(session, user.telegram_id)
+    choices = await group_duel._available_models(session, user, settings)
+    state = make_state(user.telegram_id)
+    begin = make_message()
+    begin.answer.return_value.message_id = 12345
+    await group_duel._begin(begin, session, user, state)
+    token = (await state.get_data())["token"]
+    assert (await state.get_data())["menu_message_id"] == 12345
+    menu = SimpleNamespace(chat=begin.chat, edit_text=AsyncMock(return_value=SimpleNamespace(message_id=12345)),
+                           answer=AsyncMock(return_value=SimpleNamespace(message_id=22222)))
+    async def action(value):
+        callback = SimpleNamespace(data=f"duel:{token}:{value}", message=menu, answer=AsyncMock())
+        await group_duel.duel_action(callback, state, session, user, settings)
+    await action("a:0")
+    await action(f"picka:{choices[0].id}")
+    await action("b:0")
+    await action(f"pickb:{choices[1].id}")
+    await action("turns")
+    assert menu.edit_text.await_count == 5
+    menu.answer.assert_not_awaited()
+    await action("topic")
+    menu.answer.assert_awaited_once()  # ForceReply необходим при Privacy Mode
+    assert (await state.get_data())["prompt_id"] == 22222
+    reply = SimpleNamespace(chat=begin.chat, text="Обсудите космос",
+        reply_to_message=SimpleNamespace(message_id=22222), answer=AsyncMock(),
+        bot=SimpleNamespace(edit_message_text=AsyncMock(return_value=SimpleNamespace(message_id=12345))))
+    await group_duel.receive_topic(reply, state, session, user)
+    assert reply.bot.edit_message_text.await_args.kwargs["message_id"] == 12345
+    assert "Обсудите космос" in reply.bot.edit_message_text.await_args.kwargs["text"]
+    reply.answer.assert_not_awaited()
+    await action("review")
+    assert "Подтвердите" in menu.edit_text.await_args.args[0]
+    assert menu.answer.await_count == 1

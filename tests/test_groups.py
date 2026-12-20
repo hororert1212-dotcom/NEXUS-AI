@@ -345,3 +345,17 @@ async def test_deleted_group_model_does_not_silently_fall_back(session, user_fac
     await groups.group_message(message, session, owner, settings)
     assert not fake_provider.calls
     assert "недоступна" in message.answer.await_args.args[0]
+
+
+async def test_group_model_menu_reuses_settings_message(session, user_factory, settings):
+    owner = await user_factory(user_id=settings.owner_id)
+    callback = make_callback(-1001, owner.telegram_id, "g:models:0")
+    callback.message.edit_text = AsyncMock()
+    callback.message.answer = AsyncMock()
+    await groups.group_model_list(callback, session, owner, settings)
+    assert "Модель группы" in callback.message.edit_text.await_args.args[0]
+    callback.message.answer.assert_not_awaited()
+    callback.data = "g:model:0"
+    await groups.group_model_select(callback, session, owner, settings)
+    assert "Настройки этой группы" in callback.message.edit_text.await_args.args[0]
+    callback.message.answer.assert_not_awaited()

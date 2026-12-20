@@ -20,10 +20,11 @@ from app.ai.providers.base import ChatMessage
 from app.config import Settings
 from app.database.models import AIModel, GroupAccountLink, GroupPreferences, GroupSettings, Provider, User
 from app.handlers.groups import _group_lock
-from app.services import chat_service, group_memory
+from app.services import chat_service, group_memory, group_requests
 from app.services.limits import effective_plan
 from app.utils.request_progress import STREAM_PART_LIMIT, run_with_progress
 from app.utils.text import split_message
+from app.utils.group_menu import show_menu
 
 router = Router(name="group_duel")
 router.message.filter(F.chat.type.in_({"group", "supergroup"}))
@@ -78,7 +79,7 @@ async def _payer_mode(session, chat_id: int) -> str:
     return "owner" if config and config.payer_mode == "owner" else "sender"
 
 
-async def _show_menu(message: Message, session, state: FSMContext) -> None:
+async def _show_menu(message: Message, session, state: FSMContext, *, edit: bool = False, target_id: int | None = None) -> None:
     data = await state.get_data()
     first = await session.get(AIModel, data["model_a"]) if data.get("model_a") else None
     second = await session.get(AIModel, data["model_b"]) if data.get("model_b") else None
@@ -96,7 +97,7 @@ async def _show_menu(message: Message, session, state: FSMContext) -> None:
         [InlineKeyboardButton(text="▶️ Проверить и продолжить", callback_data=f"duel:{token}:review")],
         [InlineKeyboardButton(text="✖️ Отменить", callback_data=f"duel:{token}:cancel")],
     ]
-    await message.answer(
+    result = await show_menu(message,
         "🤝 Диалог двух ИИ\n\n"
         f"Модель 1: {first.display_name if first else 'не выбрана'}\n"
         f"Модель 2: {second.display_name if second else 'не выбрана'}\n"
@@ -104,8 +105,11 @@ async def _show_menu(message: Message, session, state: FSMContext) -> None:
         "Память настраивается в личном чате: ⚙️ Настройки → 👥 В группах. "
         "Каждая реплика — отдельный платный запрос и расход лимитов автора. "
         "Перед началом потребуется подтверждение. Ответы и тема видны группе.",
-        parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+        edit=edit, target_id=target_id, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
+    menu_id = getattr(result, "message_id", None)
+    if isinstance(menu_id, int):
+        await state.update_data(menu_message_id=menu_id)
 
 
 async def _begin(message: Message, session, user: User, state: FSMContext) -> None:
@@ -166,7 +170,8 @@ async def receive_topic(message: Message, state: FSMContext, session=None, user:
     _topic_prompts.pop((message.chat.id, message.reply_to_message.message_id), None)
     await state.update_data(topic=topic, prompt_id=None)
     await state.set_state(DuelStates.setup)
-    await _show_menu(message, session, state)
+    menu_id = data.get("menu_message_id")
+    await _show_menu(message, session, state, target_id=menu_id if isinstance(menu_id, int) else None)
 
 
 def _selected_label(model: AIModel) -> str:
@@ -204,6 +209,7 @@ async def duel_action(callback: CallbackQuery, state: FSMContext, session=None, 
     if action == "cancel":
         await state.clear()
         await callback.answer("Отменено")
+        await show_menu(callback.message, "✖️ Настройка диалога отменена. Начать заново: /duel.", edit=True)
         return
     if action in {"a", "b"}:
         try:
@@ -226,8 +232,15 @@ async def duel_action(callback: CallbackQuery, state: FSMContext, session=None, 
         if not rows:
             await callback.answer("Нет доступных моделей для вашего тарифа", show_alert=True)
             return
+        rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"duel:{token}:back")])
         await callback.answer()
-        await callback.message.answer("Выберите модель:", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+        await show_menu(callback.message, f"🤖 Выберите {'первую' if action == 'a' else 'вторую'} модель · {page + 1}/{pages}:",
+                        edit=True, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+        return
+    if action == "back":
+        await state.set_state(DuelStates.setup)
+        await callback.answer()
+        await _show_menu(callback.message, session, state, edit=True)
         return
     if action in {"picka", "pickb"}:
         try:
@@ -242,13 +255,13 @@ async def duel_action(callback: CallbackQuery, state: FSMContext, session=None, 
         await state.update_data(**{"model_a" if action == "picka" else "model_b": model_id})
         await state.set_state(DuelStates.setup)
         await callback.answer("Выбрано")
-        await _show_menu(callback.message, session, state)
+        await _show_menu(callback.message, session, state, edit=True)
         return
     if action == "turns":
         turns = {2: 4, 4: 6, 6: 2}.get(data.get("turns", 4), 4)
         await state.update_data(turns=turns)
         await callback.answer(f"Реплик: {turns}")
-        await _show_menu(callback.message, session, state)
+        await _show_menu(callback.message, session, state, edit=True)
         return
     if action == "topic":
         now = time.monotonic()
@@ -289,32 +302,38 @@ async def duel_action(callback: CallbackQuery, state: FSMContext, session=None, 
                                 confirmed_turns=turns, confirmed_topic=data["topic"],
                                 confirmed_memory=memory_enabled, confirmed_length=length)
         rows = [[InlineKeyboardButton(text="✅ Подтверждаю запуск", callback_data=f"duel:{token}:go")],
+                [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"duel:{token}:back")],
                 [InlineKeyboardButton(text="Отмена", callback_data=f"duel:{token}:cancel")]]
         await callback.answer()
-        await callback.message.answer(
+        await show_menu(callback.message,
             f"Подтвердите: {turns} реплик ({turns} отдельных запросов), "
             f"{first.display_name} ↔ {second.display_name}.\n"
             f"Тема: {data['topic']}\nNC будут списываться с баланса {payer}; лимиты — автора запуска. "
             "Каждый запрос резервирует NC отдельно. Остановить можно кнопкой или /duel_stop; провайдер может учесть частичную работу.\n"
             + ("🧠 До 6 сохранённых реплик этой группы будут переданы выбранным моделям и могут появиться в ответах; новые реплики сохранятся. Контекст увеличивает число входных токенов и может увеличить стоимость." if memory_enabled else "🧠 Память выключена: прежние реплики не используются и новые не сохраняются."),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode=None,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), edit=True,
         )
         return
     if action == "go":
         # Блокировка закрывает повторные нажатия и другие запросы этого пользователя в группе.
         await callback.answer("Запускаю проверку…")
         await session.commit()  # пока ждём блокировку, не удерживаем старый снимок БД
-        async with _group_lock(callback.message.chat.id, user.telegram_id):
-            await session.refresh(user)
-            if user.blocked_until and user.blocked_until > datetime.utcnow():
-                await callback.message.answer("⛔ Доступ временно заблокирован.")
-                return
-            await _run_dialogue(callback.message, session, state, user, settings, token)
+        with group_requests.track(callback.message.chat.id) as cancel_event:
+            async with _group_lock(callback.message.chat.id, user.telegram_id):
+                if cancel_event.is_set():
+                    await state.clear()
+                    await callback.message.answer("⏹ Запуск диалога отменён администратором группы.")
+                    return
+                await session.refresh(user)
+                if user.blocked_until and user.blocked_until > datetime.utcnow():
+                    await callback.message.answer("⛔ Доступ временно заблокирован.")
+                    return
+                await _run_dialogue(callback.message, session, state, user, settings, token, cancel_event=cancel_event)
         return
     await callback.answer("Неизвестное действие", show_alert=True)
 
 
-async def _run_dialogue(message: Message, session, state: FSMContext, user: User, settings: Settings, token: str) -> None:
+async def _run_dialogue(message: Message, session, state: FSMContext, user: User, settings: Settings, token: str, *, cancel_event: asyncio.Event | None = None) -> None:
     data = await state.get_data()
     if await state.get_state() != DuelStates.setup.state or data.get("token") != token:
         return
@@ -342,7 +361,7 @@ async def _run_dialogue(message: Message, session, state: FSMContext, user: User
         return
     previous = await group_memory.previous_duel_turns(session, message.chat.id, user.telegram_id) if memory_enabled else []
     memory_text = "\n".join(f"Тема: {row.topic[:200]} · {row.speaker}: {row.content[:600]}" for row in previous)
-    cancel_event = asyncio.Event()
+    cancel_event = cancel_event or asyncio.Event()
     active_key = (message.chat.id, user.telegram_id)
     _active_duels[active_key] = (token, cancel_event)
     stop = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⏹ Остановить сейчас", callback_data=f"duel:{token}:stop")]])

@@ -27,6 +27,7 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
                 super().__init__()
                 self.sent = []
                 self.messages = []
+                self.actions = []
                 self.counter = 100
             async def close(self):
                 pass
@@ -35,13 +36,14 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
                     yield b''
             async def make_request(self, bot, method, timeout=None):
                 action = method.__api_method__
+                self.actions.append(action)
                 if action == 'getMe':
                     return User(id=bot.id, is_bot=True, first_name='Test', username='TestBot')
                 if action in {'sendMessage', 'editMessageText'}:
                     self.counter += 1
                     self.sent.append(method.text)
                     chat_id = int(method.chat_id)
-                    sent = Message(message_id=self.counter, date=datetime.now(timezone.utc),
+                    sent = Message(message_id=method.message_id if action == 'editMessageText' else self.counter, date=datetime.now(timezone.utc),
                                    chat=Chat(id=chat_id, type='private' if chat_id > 0 else 'supergroup'),
                                    text=method.text, reply_markup=getattr(method, 'reply_markup', None))
                     self.messages.append(sent)
@@ -94,8 +96,11 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
             menu = bot.session.messages[-1]
             data = menu.reply_markup.inline_keyboard[0][0].callback_data
             press = CallbackQuery(id='test-callback', from_user=author, chat_instance='test-chat', message=menu, data=data)
+            sent_before = bot.session.actions.count('sendMessage')
             await dp.feed_update(bot, Update(update_id=4, callback_query=press), settings=settings)
-            assert any('Выберите модель' in text for text in bot.session.sent)
+            assert bot.session.actions.count('sendMessage') == sent_before
+            assert bot.session.messages[-1].message_id == menu.message_id
+            assert any('Выберите первую модель' in text for text in bot.session.sent)
 
             # Реальная маршрутизация aiogram: кнопка остановки приходит,
             # пока callback запуска ожидает медленного провайдера.
