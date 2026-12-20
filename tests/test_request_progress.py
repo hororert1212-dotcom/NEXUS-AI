@@ -112,3 +112,23 @@ async def test_streamed_answer_is_not_sent_twice():
     assert calls[0].args[0] == "a" * 20
     assert calls[1].args[0].startswith("🤖")
     assert len(calls) == 2
+
+
+async def test_telegram_rate_limit_pauses_updates_without_losing_answer(monkeypatch):
+    from aiogram.exceptions import TelegramRetryAfter
+    from aiogram.methods import EditMessageText
+
+    monkeypatch.setattr(request_progress, "INTERVAL", 0.01)
+    limited = TelegramRetryAfter(method=EditMessageText(text="test"), message="Too Many Requests", retry_after=1)
+    status = SimpleNamespace(edit_text=AsyncMock(side_effect=limited))
+    target = SimpleNamespace(answer=AsyncMock(return_value=status))
+
+    async def operation(reserve, delta):
+        delta("Часть ответа")
+        await asyncio.sleep(0.05)
+        return ChatOutcome(ok=True, text="Полный ответ", credits_spent=Decimal("1"))
+
+    result = await request_progress.run_with_progress(target, operation, streaming=True)
+    assert result.ok and result.text == "Полный ответ"
+    assert not result.first_part_delivered  # обработчик отправит ответ обычным сообщением
+    assert status.edit_text.await_count == 1

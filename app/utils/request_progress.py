@@ -7,7 +7,7 @@ import logging
 import time
 from decimal import Decimal
 
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from app.utils.text import split_message
 from typing import Awaitable, Callable, TYPE_CHECKING
 
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from app.services.chat_service import ChatOutcome
 
 logger = logging.getLogger(__name__)
-INTERVAL = 3.0  # не редактируем сообщение каждую секунду из-за ограничений Telegram
+INTERVAL = 1.0  # Telegram может потребовать более редкие обновления
 API_TIMEOUT = 4.0
 STREAM_PART_LIMIT = 1500  # оставляем запас для эмодзи и служебного текста
 
@@ -33,6 +33,7 @@ async def run_with_progress(
     reserved = None
     preview = ""
     preview_clipped = False
+    next_edit_at = 0.0
 
     def on_reserved(model: str, amount: Decimal) -> None:
         nonlocal model_name, reserved
@@ -65,11 +66,15 @@ async def run_with_progress(
         return "\n".join(lines)
 
     async def safe_edit(text: str) -> bool:
-        if status is None:
+        nonlocal next_edit_at
+        if status is None or time.monotonic() < next_edit_at:
             return False
         try:
             await asyncio.wait_for(status.edit_text(text, parse_mode=None), API_TIMEOUT)
             return True
+        except TelegramRetryAfter as exc:
+            next_edit_at = time.monotonic() + exc.retry_after
+            logger.debug("Telegram ограничил частоту обновлений на %s с", exc.retry_after)
         except TelegramBadRequest as exc:
             if "message is not modified" in str(exc).lower():
                 return True
