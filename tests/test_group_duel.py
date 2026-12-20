@@ -49,6 +49,15 @@ async def test_two_models_dialogue_billed_per_turn_without_private_history(sessi
     assert Decimal(owner.credits) == Decimal("1000") - sum(row.credits for row in stats)
     assert owner.active_dialog_id is None
     assert "2/2" in message.answer.await_args.args[0]
+    calls = [call.args[0] for call in message.answer.await_args_list]
+    assert len(calls) == 4  # запуск, два ответа с подписью, единый итог
+    assert calls[1].startswith(f"🤖 {first.display_name}\n\n")
+    assert calls[2].startswith(f"🤖 {second.display_name}\n\n")
+    summary = calls[-1]
+    assert first.display_name in summary and second.display_name in summary
+    assert "1. " in summary and "2. " in summary and "Общее время" in summary
+    assert f"{sum(row.credits for row in stats):g} NC" in summary
+    assert not any(text.startswith(("💳", "🗣 Реплика", "✅ Запрос завершён")) for text in calls)
     assert await state.get_state() is None
 
 
@@ -180,6 +189,9 @@ async def test_provider_failure_stops_and_only_successful_turn_charged(session, 
     await session.refresh(user)
     assert Decimal(user.credits) == Decimal("1000") - stats[0].credits
     assert "1/2" in message.answer.await_args.args[0]
+    assert "Причина остановки" in message.answer.await_args.args[0]
+    assert "не завершена" in message.answer.await_args.args[0]
+    assert not any((call.args[0] if call.args else "").startswith("💳") for call in message.answer.await_args_list)
 
 
 async def test_double_click_cannot_launch_twice(session, user_factory, settings, monkeypatch):
@@ -474,3 +486,49 @@ async def test_duel_menu_updates_existing_message_and_keeps_topic_reply_flow(ses
     await action("review")
     assert "Подтвердите" in menu.edit_text.await_args.args[0]
     assert menu.answer.await_count == 1
+
+
+async def test_duel_estimated_cost_is_labeled_in_final_summary(session, user_factory, settings, monkeypatch):
+    from app.ai import registry
+    from app.ai.providers.base import ChatResult, Usage
+
+    user = await user_factory(user_id=settings.owner_id, credits="1000")
+    await link_private_account(session, user.telegram_id)
+    choices = await group_duel._available_models(session, user, settings)
+    state = make_state(user.telegram_id)
+    await configure_state(state, *choices[:2])
+    class WithoutUsage:
+        async def chat(self, model, messages, **kwargs):
+            return ChatResult(text="Ответ", usage=Usage())
+    monkeypatch.setattr(registry, "get_adapter", lambda *args: WithoutUsage())
+    await session.commit()
+    message = make_message()
+    await group_duel._run_dialogue(message, session, state, user, settings, "abc123")
+    summary = message.answer.await_args.args[0]
+    assert summary.count("(оценка)") == 2
+    assert "Всего списано" in summary
+
+
+async def test_cancellation_final_summary_explains_partial_charge(session, user_factory, settings, monkeypatch):
+    import asyncio
+    from app.ai import registry
+    from app.ai.providers.base import ChatResult, Usage
+
+    user = await user_factory(user_id=settings.owner_id, credits="1000")
+    await link_private_account(session, user.telegram_id)
+    choices = await group_duel._available_models(session, user, settings)
+    state = make_state(user.telegram_id)
+    await configure_state(state, *choices[:2], turns=4)
+    cancel = asyncio.Event()
+    class StopAfterFirst:
+        async def chat(self, model, messages, **kwargs):
+            cancel.set()
+            return ChatResult(text="Первый ответ", usage=Usage(tokens_in=20, tokens_out=10))
+    monkeypatch.setattr(registry, "get_adapter", lambda *args: StopAfterFirst())
+    await session.commit()
+    message = make_message()
+    await group_duel._run_dialogue(message, session, state, user, settings, "abc123", cancel_event=cancel)
+    summary = message.answer.await_args.args[0]
+    assert "1/4" in summary and "Причина остановки" in summary
+    assert "Провайдер может учесть" in summary and "Всего списано" in summary
+    assert len(message.answer.await_args_list) == 3

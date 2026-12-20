@@ -22,7 +22,6 @@ from app.database.models import AIModel, GroupAccountLink, GroupPreferences, Gro
 from app.handlers.groups import _group_lock
 from app.services import chat_service, group_memory, group_requests
 from app.services.limits import effective_plan
-from app.utils.request_progress import STREAM_PART_LIMIT, run_with_progress
 from app.utils.text import split_message
 from app.utils.group_menu import show_menu
 
@@ -379,14 +378,20 @@ async def _run_dialogue(message: Message, session, state: FSMContext, user: User
     total = Decimal("0")
     transcript: list[tuple[int, str, str]] = []
     completed = 0
+    started_at = time.monotonic()
+    turn_summary: list[str] = []
+    stop_reason = None
     try:
         await state.set_state(DuelStates.running)
         await state.update_data(cancel_requested=False)
         await message.answer(f"🤝 Начинаю диалог на {turns} реплик. Автор может остановить кнопкой или командой /duel_stop.", reply_markup=stop)
         for index in range(turns):
             current = await state.get_data()
-            if cancel_event.is_set() or current.get("cancel_requested") or await _payer_mode(session, message.chat.id) != mode:
-                await message.answer("⏹ Диалог остановлен; новые запросы не отправляются.")
+            if cancel_event.is_set() or current.get("cancel_requested"):
+                stop_reason = "Остановлен пользователем или администратором; новые запросы не отправлены."
+                break
+            if await _payer_mode(session, message.chat.id) != mode:
+                stop_reason = "Изменился плательщик; новые запросы не отправлены."
                 break
             selected = first if index % 2 == 0 else second
             await session.refresh(user)
@@ -395,13 +400,13 @@ async def _run_dialogue(message: Message, session, state: FSMContext, user: User
             try:
                 registry.ensure_access(selected, effective_plan(user, settings).value)
             except registry.ModelAccessError:
-                await message.answer("⏹ Диалог остановлен: доступ к модели изменился.")
+                stop_reason = "Доступ к модели изменился."
                 break
             if (user.blocked_until and user.blocked_until > datetime.utcnow()) or provider is None or not registry.model_usable(selected, provider, settings):
-                await message.answer("⏹ Диалог остановлен: пользователь заблокирован или модель недоступна.")
+                stop_reason = "Пользователь заблокирован или модель недоступна."
                 break
             if await session.get(GroupAccountLink, user.telegram_id, populate_existing=True) is None:
-                await message.answer("⏹ Диалог остановлен: привязка аккаунта недоступна.")
+                stop_reason = "Привязка аккаунта недоступна."
                 break
             prompt = f"Тема нового диалога: {topic}"
             if memory_text:
@@ -415,39 +420,50 @@ async def _run_dialogue(message: Message, session, state: FSMContext, user: User
                 messages.append(ChatMessage(role="assistant" if speaker_id == selected.id else "user",
                                             content=f"{name}: {answer}"))
             messages.append(ChatMessage(role="user", content="Ответь собеседнику по теме; не пиши его реплику за него."))
-            await message.answer(f"🗣 Реплика {index + 1}/{turns}: {selected.display_name}", parse_mode=None)
             if cancel_event.is_set():
-                await message.answer("⏹ Диалог остановлен; новые запросы не отправляются.")
+                stop_reason = "Остановлен пользователем или администратором; новые запросы не отправлены."
                 break
-            outcome = await run_with_progress(message,
-                lambda on_reserved, on_delta, on_estimate: chat_service.handle_text(
-                    session, user, settings, prompt, kind="group_duel", preferred_slug=selected.slug,
-                    require_preferred=True, stateless_messages=messages, payer_id=payer,
-                    max_tokens=group_memory.DUEL_LENGTHS.get(length, MAX_OUTPUT),
-                    on_reserved=on_reserved, on_delta=on_delta, on_estimate=on_estimate,
-                    cancel_event=cancel_event, total_timeout=DUEL_TURN_TIMEOUT),
-                streaming=True)
+            turn_started = time.monotonic()
+            outcome = await chat_service.handle_text(
+                session, user, settings, prompt, kind="group_duel", preferred_slug=selected.slug,
+                require_preferred=True, stateless_messages=messages, payer_id=payer,
+                max_tokens=group_memory.DUEL_LENGTHS.get(length, MAX_OUTPUT),
+                # Ollama по-прежнему использует поток, но отдельное сообщение прогресса не создаётся.
+                on_delta=lambda chunk: None,
+                cancel_event=cancel_event, total_timeout=DUEL_TURN_TIMEOUT)
+            duration = time.monotonic() - turn_started
             if not outcome.ok:
-                await message.answer(f"⚠️ Диалог остановлен: {outcome.user_error or 'ошибка запроса'}")
+                turn_summary.append(f"{index + 1}. {selected.display_name} · {duration:.1f} с · не завершена")
+                stop_reason = outcome.user_error or "Ошибка запроса."
                 break
-            parts = split_message(outcome.text, limit=STREAM_PART_LIMIT) if outcome.first_part_delivered else split_message(outcome.text)
-            for part in parts[1:] if outcome.first_part_delivered else parts:
-                await message.answer(part, parse_mode=None)
             total += outcome.credits_spent
             completed += 1
             speaker_id, speaker_name = selected.id, selected.display_name
+            estimate_note = " (оценка)" if outcome.warnings else ""
+            turn_summary.append(f"{index + 1}. {speaker_name} · {duration:.1f} с · −{outcome.credits_spent:g} NC{estimate_note}")
             transcript.append((speaker_id, speaker_name, outcome.text[:4000]))
+            # Подпись модели входит в сообщение ответа, а не создаёт отдельную служебную реплику.
+            for part in split_message(f"🤖 {speaker_name}\n\n{outcome.text}"):
+                await message.answer(part, parse_mode=None)
             if memory_enabled:
                 try:
                     await group_memory.save_duel_turn(session, message.chat.id, user.telegram_id, topic, speaker_name, outcome.text)
                     await session.commit()
                 except Exception:
                     await session.rollback()
-                    await message.answer(f"⚠️ Не удалось сохранить память. Диалог остановлен; за эту реплику списано {outcome.credits_spent:g} NC.")
+                    stop_reason = "Не удалось сохранить память; диалог остановлен. Последняя завершённая реплика оплачена."
                     break
-            estimate_note = " (оценка)" if outcome.warnings else ""
-            await message.answer(f"💳 {speaker_name}: −{outcome.credits_spent:g} NC{estimate_note}")
-        await message.answer(f"🏁 Диалог завершён: {completed}/{turns} реплик, списано {total:g} NC.")
+        payer_label = "владелец" if mode == "owner" else "автор"
+        summary = [f"🏁 Итог диалога: {completed}/{turns} реплик."]
+        if stop_reason:
+            summary.append(f"⏹ Причина остановки: {stop_reason}")
+        if turn_summary:
+            summary.append("\n" + "\n".join(turn_summary))
+        summary.append(f"\n🪙 Всего списано: {total:g} NC ({payer_label}).")
+        summary.append(f"⏱ Общее время: {time.monotonic() - started_at:.1f} с.")
+        if stop_reason:
+            summary.append("ℹ️ Провайдер может учесть работу по незавершённому запросу, даже если резерв возвращён.")
+        await message.answer("\n".join(summary), parse_mode=None)
     finally:
         if _active_duels.get(active_key, (None,))[0] == token:
             _active_duels.pop(active_key, None)
