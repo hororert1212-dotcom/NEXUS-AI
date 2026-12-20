@@ -41,10 +41,10 @@ async def show_support_menu(callback: CallbackQuery) -> None:
         "Каждому обращению присваивается уникальный номер."
     )
     try:
-        await callback.message.edit_text(text, reply_markup=support_menu_kb())
+        await callback.message.edit_text(text, reply_markup=support_menu_kb(), parse_mode="HTML")
         await callback.answer()
     except TelegramBadRequest:
-        await callback.message.answer(text, reply_markup=support_menu_kb())
+        await callback.message.answer(text, reply_markup=support_menu_kb(), parse_mode="HTML")
         await callback.answer()
 
 

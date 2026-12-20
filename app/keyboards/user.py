@@ -76,7 +76,8 @@ def plans_kb(payments_enabled: bool) -> InlineKeyboardMarkup:
 
 def chat_kb(model_label: str = "AUTO") -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
-    b.button(text=f"🤖 Модель: {model_label}", callback_data="c:models:0")
+    label = model_label if len(model_label) <= 36 else model_label[:35] + "…"
+    b.button(text=f"🤖 Модель: {label}", callback_data="c:models:0")
     b.button(text="➕ Новый диалог", callback_data="c:new")
     b.button(text="📜 Мои диалоги", callback_data="c:dialogs:0")
     b.button(text="🔁 Повторить", callback_data="c:regen")

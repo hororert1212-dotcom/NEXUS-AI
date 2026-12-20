@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from html import escape
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -24,13 +25,14 @@ logger = logging.getLogger(__name__)
 router = Router(name="profile")
 
 
-async def _edit(callback: CallbackQuery, text: str, markup=None) -> None:
+async def _edit(callback: CallbackQuery, text: str, markup=None, *, html: bool = True) -> None:
+    mode = "HTML" if html else None
     try:
-        await callback.message.edit_text(text, reply_markup=markup)
+        await callback.message.edit_text(text, reply_markup=markup, parse_mode=mode)
         await callback.answer()
     except TelegramBadRequest as exc:
         if "not modified" not in str(exc):
-            await callback.message.answer(text, reply_markup=markup)
+            await callback.message.answer(text, reply_markup=markup, parse_mode=mode)
         await callback.answer()
 
 
@@ -46,33 +48,25 @@ async def show_profile(
     balance = user.credits
 
     text = (
-        "👤 <b>Личный кабинет</b>\n\n"
-        f"🆔 Telegram ID: <code>{user.telegram_id}</code>\n"
-        f"👤 Имя: {user.first_name or '—'}"
-        f"{' (@' + user.username + ')' if user.username else ''}\n"
-        f"📅 Регистрация: {format_datetime(user.created_at)} UTC\n"
-        f"💎 Тариф: {plan_label(plan)}\n"
-        f"⏳ Окончание: {format_datetime(user.plan_expires_at)} UTC"
-        f" ({time_left})\n"
-        f"🪙 AI-кредиты: {format_credits(balance)} NC\n"
-        f"🎫 Обращений: —\n"
-        f"⚡ Всего запросов: {user.requests_total}\n"
-        f"🔤 Токены: {user.tokens_in_total} вход / {user.tokens_out_total} выход\n"
-        f"🎨 Изображений: {user.images_total} | 🎬 Видео: {user.videos_total}"
-        f" | 🎵 Аудио: {user.audio_total}\n"
-        f"🚫 Блокировка: "
-        + (
-            f"до {format_datetime(user.blocked_until)} UTC"
-            if user.blocked_until and user.blocked_until > __import__("datetime").datetime.utcnow()
-            else "нет"
-        )
-        + "\n"
-        f"⚠️ Предупреждений: {user.warnings}\n"
-        f"🎁 TRIAL: {'использован' if user.trial_used else 'доступен'}\n"
+        "👤 <b>Профиль</b>\n\n"
+        f"{escape(user.first_name or '—')}"
+        f"{' (@' + escape(user.username) + ')' if user.username else ''}\n"
+        f"🆔 <code>{user.telegram_id}</code> · с {format_datetime(user.created_at)} UTC\n\n"
+        f"💎 <b>Тариф</b> · {escape(plan_label(plan))}\n"
+        f"⏳ Окончание · {format_datetime(user.plan_expires_at)} UTC ({time_left})\n"
+        f"🪙 <b>Баланс</b> · {balance:g} NC\n\n"
+        f"⚡ Запросы · {user.requests_total}\n"
+        f"🔤 Токены · {user.tokens_in_total} вход / {user.tokens_out_total} выход\n"
+        f"🎨 Изображения · {user.images_total}  |  🎬 Видео · {user.videos_total}  |  🎵 Аудио · {user.audio_total}\n"
+        f"🚫 Блокировка · "
+        + (f"до {format_datetime(user.blocked_until)} UTC"
+           if user.blocked_until and user.blocked_until > datetime.utcnow() else "нет")
+        + f"\n⚠️ Предупреждения · {user.warnings}\n"
+        + f"🎁 TRIAL · {'использован' if user.trial_used else 'доступен'}"
     )
     if sub is not None:
-        text += f"\nАктивная подписка: {plan_label(sub.plan)} до {format_datetime(sub.expires_at)} UTC"
-    await _edit(callback, text, profile_kb())
+        text += f"\n\nАктивная подписка: {escape(plan_label(sub.plan))} до {format_datetime(sub.expires_at)} UTC"
+    await _edit(callback, text, profile_kb(), html=True)
 
 
 @router.callback_query(F.data == "m:profile")
@@ -101,11 +95,9 @@ async def cb_stats(
         f"🔤 Токены вход/выход: {user.tokens_in_total} / {user.tokens_out_total}\n"
         f"🎨 Фото: {user.images_total} | 🎬 Видео: {user.videos_total}"
         f" | 🎵 Аудио: {user.audio_total}\n"
-        f"🪙 Списано кредитов: {format_credits(summary['credits'])} NC\n"
-        f"💵 Расходы API: ${summary['cost_usd']:.4f}\n\n"
-        "Сервисная статистика по всем пользователям:\n"
-        f"Обращений поддержки всего: —\n"
-        "Спасибо, что пользуетесь NEXUS AI! 🚀"
+        "\n<b>По всем пользователям</b>\n"
+        f"🪙 Учтено в статистике: {format_credits(summary['credits'])} NC\n"
+        f"💵 Расходы API в USD: ${summary['cost_usd']:.4f} (Polza не включена)"
     )
     await _edit(callback, text, profile_kb())
 
@@ -125,19 +117,19 @@ async def cb_purchases(
         lines = ["🧾 <b>История покупок</b>\n"]
         for p in payments:
             lines.append(
-                f"• {p.created_at:%d.%m.%Y %H:%M} — {p.plan.upper()} — "
-                f"{p.amount_stars} ⭐ — {p.status}"
+                f"• {p.created_at:%d.%m.%Y %H:%M} — {escape(p.plan.upper())} — "
+                f"{p.amount_stars} ⭐ — {escape(p.status)}"
             )
         text = "\n".join(lines)
     await _edit(callback, text, profile_kb())
 
 
 @router.callback_query(F.data == "p:notify")
-async def cb_notify(callback: CallbackQuery) -> None:
+async def cb_notify(callback: CallbackQuery, user: User) -> None:
     await _edit(
         callback,
         "🔔 <b>Уведомления</b>\n\nВыберите, какие уведомления получать.",
-        notify_kb(True),
+        notify_kb(user.notify_limits),
     )
 
 
@@ -228,7 +220,7 @@ async def show_limits(
             bar = _bar(s.used, s.limit)
             reset = s.period_end.strftime("%H:%M") if s.period_end else "—"
             usage = f"{s.used}/{s.limit} {bar} → {reset} UTC"
-        return f"• {s.label}: {usage}"
+        return f"• {escape(s.label)}: {usage}"
 
     text = (
         f"⚡ <b>Лимиты · {plan_label(plan)}</b>\n\n"
@@ -247,7 +239,7 @@ async def show_limits(
             minutes = int(delta.total_seconds() // 60)
             hours, m = divmod(minutes, 60)
             text += f"\nТекущий период завершится через {hours} ч {m} мин."
-    await _edit(callback, text, limits_kb())
+    await _edit(callback, text, limits_kb(), html=True)
 
 
 def _bar(used: int, limit: int, width: int = 8) -> str:

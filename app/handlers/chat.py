@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from html import escape
 from typing import TYPE_CHECKING
 
 from aiogram import F, Router
@@ -35,15 +36,12 @@ LENGTH_TOKENS = {"short": 700, "medium": 2048, "long": 4096}
 _user_length: dict[int, str] = {}
 
 CHAT_HINT = (
-    "💬 <b>NEXUS AI — чат</b>\n\n"
-    "Каждый запрос расходует NC в зависимости от модели.\n"
-    "Посмотрите стоимость в разделе «Выбор модели».\n"
-    "Просто напишите сообщение — и я отвечу.\n"
-    "Кнопки ниже: выбор модели, новые диалоги, история.\n\n"
-    "Подсказки:\n"
-    "• /new — новый диалог\n"
-    "• /models — выбор нейросети\n"
-    "• Отправьте фото с подписью для анализа"
+    "💬 <b>Чат с ИИ</b>\n\n"
+    "Напишите сообщение — модель ответит в этом диалоге.\n"
+    "Стоимость зависит от модели и объёма запроса; расходуются NC.\n\n"
+    "🤖 Выберите модель или оставьте AUTO.\n"
+    "🧠 В настройке памяти можно отключить передачу истории.\n"
+    "➕ /new — новый диалог · /models — список моделей"
 )
 
 
@@ -90,13 +88,13 @@ async def _show_chat(
     markup = chat_kb(model_label)
     if isinstance(event, CallbackQuery):
         try:
-            await event.message.edit_text(CHAT_HINT, reply_markup=markup)
+            await event.message.edit_text(CHAT_HINT, reply_markup=markup, parse_mode="HTML")
             await event.answer()
         except TelegramBadRequest:
-            await event.message.answer(CHAT_HINT, reply_markup=markup)
+            await event.message.answer(CHAT_HINT, reply_markup=markup, parse_mode="HTML")
             await event.answer()
     else:
-        await event.answer(CHAT_HINT, reply_markup=markup)
+        await event.answer(CHAT_HINT, reply_markup=markup, parse_mode="HTML")
 
 
 async def _finish_model_search(state: FSMContext | None) -> None:
@@ -344,13 +342,13 @@ async def _show_models(
     )
     if isinstance(event, CallbackQuery):
         try:
-            await event.message.edit_text(text, reply_markup=markup)
+            await event.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
             await event.answer()
         except TelegramBadRequest:
-            await event.message.answer(text, reply_markup=markup)
+            await event.message.answer(text, reply_markup=markup, parse_mode="HTML")
             await event.answer()
     else:
-        await event.answer(text, reply_markup=markup)
+        await event.answer(text, reply_markup=markup, parse_mode="HTML")
 
 
 @router.callback_query(F.data.startswith("c:models:"))
@@ -496,10 +494,10 @@ async def _show_dialogs(
     markup = dialogs_list_kb(chunk, page, total_pages)
     text = "📁 <b>Мои диалоги</b>\n\nВыберите диалог или создайте новый."
     try:
-        await callback.message.edit_text(text, reply_markup=markup)
+        await callback.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
         await callback.answer()
     except TelegramBadRequest:
-        await callback.message.answer(text, reply_markup=markup)
+        await callback.message.answer(text, reply_markup=markup, parse_mode="HTML")
         await callback.answer()
 
 
@@ -538,16 +536,16 @@ async def cb_open_dialog(
             reply_markup=chat_kb(dialog.model_slug or "AUTO"),
         )
         return
-    header = f"💬 <b>{dialog.title}</b>\n\n"
+    header = f"💬 <b>{escape(dialog.title)}</b>\n\n"
     body = ""
     for m in msgs[-4:]:
         who = "Вы" if m.role == "user" else "🤖"
         snippet = m.content.replace("\n", " ")
         if len(snippet) > 300:
             snippet = snippet[:300] + "…"
-        body += f"<b>{who}:</b> {snippet}\n\n"
+        body += f"<b>{who}:</b> {escape(snippet)}\n\n"
     await callback.message.answer(
-        header + body, reply_markup=chat_kb(dialog.model_slug or "AUTO")
+        header + body, reply_markup=chat_kb(dialog.model_slug or "AUTO"), parse_mode="HTML"
     )
 
 

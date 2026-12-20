@@ -19,11 +19,11 @@ router = Router(name="user_settings")
 
 async def _edit(callback: CallbackQuery, text: str, markup=None) -> None:
     try:
-        await callback.message.edit_text(text, reply_markup=markup)
+        await callback.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
         await callback.answer()
     except TelegramBadRequest as exc:
         if "not modified" not in str(exc):
-            await callback.message.answer(text, reply_markup=markup)
+            await callback.message.answer(text, reply_markup=markup, parse_mode="HTML")
         await callback.answer()
 
 
@@ -34,7 +34,7 @@ async def show_settings(
         "⚙️ <b>Настройки</b>\n\n"
         f"📢 Рассылка: {'выкл' if user.mute_broadcast else 'вкл'}\n"
         f"🔔 Уведомления о лимитах: {'вкл' if user.notify_limits else 'выкл'}\n\n"
-        "Здесь можно управлять уведомлениями и удалить свои данные."
+        "Управляйте уведомлениями и рассылкой или удалите историю диалогов."
     )
     await _edit(callback, text, settings_kb(user.mute_broadcast, user.notify_limits))
 

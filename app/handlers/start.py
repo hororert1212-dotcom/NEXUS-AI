@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from html import escape
 from typing import TYPE_CHECKING
 
 from aiogram import F, Router
@@ -40,7 +41,6 @@ async def menu_text(
     session: "AsyncSession", user: User, settings: Settings
 ) -> str:
     """Текст главного меню с актуальными данными."""
-    from app.ai import registry, router as ai_router
     from app.services import credits as credits_service
 
     plan = limits_service.effective_plan(user, settings)
@@ -54,17 +54,6 @@ async def menu_text(
         dialog = await session.get(Dialog, user.active_dialog_id)
         if dialog is not None and dialog.model_slug:
             model_label = dialog.model_slug
-    else:
-        from sqlalchemy import select
-        from app.database.models import AIModel
-
-        default_model = (await session.execute(
-            select(AIModel).where(AIModel.is_default.is_(True), AIModel.enabled.is_(True))
-            .order_by(AIModel.priority, AIModel.id).limit(1)
-        )).scalar_one_or_none()
-        if default_model is not None:
-            model_label = default_model.display_name + " (по умолчанию)"
-
     # Остаток сообщений
     states = await limits_service.state(session, user.telegram_id, plan.value)
     msg_state = next((s for s in states if s.category == "messages"), None)
@@ -94,16 +83,13 @@ async def menu_text(
     speed = "—" if last is None else f"≈ {last.tokens_out * 1000 / last.latency_ms:.1f} токенов/с"
 
     return (
-        "╭──────────────────────────╮\n"
-        "│       ✦ NEXUS AI         │\n"
-        "╰──────────────────────────╯\n\n"
-        f"👋 Привет, {name}!\n\n"
-        f"🤖 Модель: {model_label}\n"
-        f"💎 Подписка: {plan.value.upper()}\n"
-        f"⚡ Сообщения: {msgs_txt}\n"
-        f"🪙 AI-кредиты: {balance:g} NC\n"
-        f"⏱ Скорость последнего ответа: {speed} (с учётом ожидания)\n\n"
-        "Чем займёмся сегодня?"
+        f"✦ <b>NEXUS AI</b>\nПривет, {escape(name)}!\n\n"
+        f"🤖 <b>Модель</b> · {escape(model_label)}\n"
+        f"💎 <b>Тариф</b> · {plan.value.upper()}\n"
+        f"🪙 <b>Баланс</b> · {balance:g} NC\n"
+        f"⚡ <b>Сообщения</b> · {msgs_txt}\n"
+        f"⏱ Последний ответ · {speed} (с учётом ожидания)\n\n"
+        "Выберите раздел или откройте чат."
     )
 
 
@@ -121,7 +107,7 @@ async def show_menu(
     markup = main_menu(user, settings, trial_available=trial_ok)
     if isinstance(event, CallbackQuery) and edit:
         try:
-            await event.message.edit_text(text, reply_markup=markup)
+            await event.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
             await event.answer()
             return
         except TelegramBadRequest as exc:
@@ -130,10 +116,10 @@ async def show_menu(
                 return
             # иначе отправляем новым сообщением
     if isinstance(event, CallbackQuery):
-        await event.message.answer(text, reply_markup=markup)
+        await event.message.answer(text, reply_markup=markup, parse_mode="HTML")
         await event.answer()
     else:
-        await event.answer(text, reply_markup=markup)
+        await event.answer(text, reply_markup=markup, parse_mode="HTML")
 
 
 async def _trial_available(
@@ -160,7 +146,7 @@ async def cmd_start(
 
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
-    await message.answer(HELP_TEXT)
+    await message.answer(HELP_TEXT, parse_mode="HTML")
 
 
 @router.callback_query(F.data == "m:menu")
@@ -232,12 +218,12 @@ async def cb_section(callback: CallbackQuery) -> None:
                               ("⚡ Лимиты", "m:limits")):
             b.button(text=title, callback_data=target)
     elif data == "m:photo":
-        text = "📷 <b>Анализ фото</b>\n\nОтправьте фотографию в этот чат. Для анализа нужна доступная модель с поддержкой изображений."
+        text = "📷 <b>Анализ фото</b>\n\nОтправьте фотографию с вопросом или без него. Нужна доступная модель с поддержкой изображений. Анализ фото через Polza пока не подключён."
     else:
         text = "📄 <b>Документы</b>\n\nОтправьте файл в этот чат: PDF, DOCX, TXT, CSV, XLSX, JSON или исходный код."
     b.button(text="🏠 Главное меню", callback_data="m:menu")
     b.adjust(1)
-    await callback.message.edit_text(text, reply_markup=b.as_markup())
+    await callback.message.edit_text(text, reply_markup=b.as_markup(), parse_mode="HTML")
     await callback.answer()
 
 

@@ -23,5 +23,6 @@ def main_menu(user: User, settings, trial_available: bool = False) -> InlineKeyb
     b.button(text="⚙️ Настройки", callback_data="m:settings")
     if has_permission(user, settings, Permission.VIEW_ADMIN):
         b.button(text="👑 Панель управления", callback_data="a:dash")
-    b.adjust(2)
+    # Главный сценарий выделен, остальные кнопки сгруппированы парами.
+    b.adjust(1, 2, 2, 2, 2, 1, 1)
     return b.as_markup()

@@ -43,11 +43,11 @@ def plans_info(settings: Settings) -> dict:
 
 async def _edit(callback: CallbackQuery, text: str, markup=None) -> None:
     try:
-        await callback.message.edit_text(text, reply_markup=markup)
+        await callback.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
         await callback.answer()
     except TelegramBadRequest as exc:
         if "not modified" not in str(exc):
-            await callback.message.answer(text, reply_markup=markup)
+            await callback.message.answer(text, reply_markup=markup, parse_mode="HTML")
         await callback.answer()
 
 
@@ -66,11 +66,11 @@ async def show_subscriptions(
 
     time_left = subs_service.format_time_left(user.plan_expires_at)
     text = (
-        "💎 <b>Подписки NEXUS AI</b>\n\n"
+        "💎 <b>Подписки и NC</b>\n\n"
         f"Текущий тариф: <b>{plan_label(plan)}</b>\n"
         f"Действует до: {user.plan_expires_at.strftime('%d.%m.%Y %H:%M') if user.plan_expires_at else '—'} UTC"
         f" ({time_left})\n"
-        f"AI-кредиты: {format_credits(user.credits)} NC\n"
+        f"Баланс: {user.credits:g} NC\n"
         f"TRIAL: {'использован' if user.trial_used else 'доступен'}\n\n"
         "<b>Тарифы:</b>\n"
     )
