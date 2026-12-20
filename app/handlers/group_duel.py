@@ -318,6 +318,9 @@ async def duel_action(callback: CallbackQuery, state: FSMContext, session=None, 
         # Блокировка закрывает повторные нажатия и другие запросы этого пользователя в группе.
         await callback.answer("Запускаю проверку…")
         await session.commit()  # пока ждём блокировку, не удерживаем старый снимок БД
+        if group_requests.is_clearing(callback.message.chat.id):
+            await callback.message.answer("⏳ Идёт очистка памяти группы. Запустите диалог после её завершения.")
+            return
         with group_requests.track(callback.message.chat.id) as cancel_event:
             async with _group_lock(callback.message.chat.id, user.telegram_id):
                 if cancel_event.is_set():

@@ -72,3 +72,31 @@ async def clear_user_group_memory(session, user_id: int) -> None:
         await session.execute(delete(Dialog).where(Dialog.id.in_(ids), Dialog.user_id == user_id))
     await session.execute(delete(GroupDuelMemory).where(GroupDuelMemory.user_id == user_id))
     await session.flush()
+
+
+async def group_memory_user_ids(session, chat_id: int) -> set[int]:
+    """Участники, у которых есть сохранённая память в указанной группе."""
+    dialog_users = (await session.execute(select(GroupDialog.user_id).where(GroupDialog.chat_id == chat_id))).scalars().all()
+    duel_users = (await session.execute(select(GroupDuelMemory.user_id).where(GroupDuelMemory.chat_id == chat_id))).scalars().all()
+    return set(dialog_users) | set(duel_users)
+
+
+async def clear_group_memory(session, chat_id: int, user_id: int | None = None) -> None:
+    """Очистить одну группу, не касаясь личных диалогов и других групп."""
+    group_filter = [GroupDialog.chat_id == chat_id]
+    duel_filter = [GroupDuelMemory.chat_id == chat_id]
+    if user_id is not None:
+        group_filter.append(GroupDialog.user_id == user_id)
+        duel_filter.append(GroupDuelMemory.user_id == user_id)
+    # Удаляем только диалоги, чьё владение подтверждено обеими таблицами.
+    ids = list((await session.execute(
+        select(GroupDialog.dialog_id).join(Dialog, (Dialog.id == GroupDialog.dialog_id) & (Dialog.user_id == GroupDialog.user_id))
+        .where(*group_filter)
+    )).scalars())
+    for start in range(0, len(ids), 400):
+        batch = ids[start:start + 400]
+        await session.execute(delete(DialogMessage).where(DialogMessage.dialog_id.in_(batch)))
+        await session.execute(delete(GroupDialog).where(*group_filter, GroupDialog.dialog_id.in_(batch)))
+        await session.execute(delete(Dialog).where(Dialog.id.in_(batch)))
+    await session.execute(delete(GroupDuelMemory).where(*duel_filter))
+    await session.flush()

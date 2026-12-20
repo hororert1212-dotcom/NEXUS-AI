@@ -28,3 +28,22 @@ def cancel_chat(chat_id: int) -> int:
     for event in pending:
         event.set()
     return len(pending)
+
+
+_clearing: set[int] = set()
+
+
+def is_clearing(chat_id: int) -> bool:
+    return chat_id in _clearing
+
+
+def begin_clear(chat_id: int) -> bool:
+    """Без ожидания: очистка только после всех завершённых запросов группы."""
+    if chat_id in _clearing or _active.get(chat_id):
+        return False
+    _clearing.add(chat_id)
+    return True
+
+
+def end_clear(chat_id: int) -> None:
+    _clearing.discard(chat_id)

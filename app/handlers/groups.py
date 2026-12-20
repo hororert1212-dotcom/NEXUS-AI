@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
+import time
+from contextlib import AsyncExitStack
 from weakref import WeakValueDictionary
 from datetime import datetime
 from typing import Optional
@@ -12,7 +15,7 @@ from sqlalchemy import select, update
 
 from app.config import Settings
 from app.database.models import AIModel, Dialog, GroupAccountLink, GroupDialog, GroupModelSetting, GroupPreferences, GroupSettings, Provider, User
-from app.services import chat_service, group_requests
+from app.services import chat_service, group_requests, group_memory
 from app.utils.request_progress import STREAM_PART_LIMIT, run_with_progress
 from app.utils.text import split_message
 from app.utils.group_menu import show_menu
@@ -24,6 +27,8 @@ router.callback_query.filter(F.message.chat.type.in_({"group", "supergroup"}))
 # настройки защищены, но чужой запрос никогда не ждёт из-за коллизии хеша.
 # Слабые ссылки не удерживают замки неактивных пользователей навсегда.
 _locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
+# Кнопка подтверждения одноразовая, привязана к автору и группе и живёт 5 минут.
+_clear_confirmations: dict[str, tuple[int, int, str, float]] = {}
 
 
 def _group_lock(chat_id: int, user_id: int) -> asyncio.Lock:
@@ -133,6 +138,10 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
         if name.lower() in {"start", "group_help"}:
             await _send_welcome(message.chat.id, message.bot, username)
             return
+        if name.lower() in {"clear_my_group", "clear_group_all"}:
+            scope = "all" if name.lower() == "clear_group_all" else "me"
+            await _request_group_clear(message, user, settings, scope)
+            return
         if name.lower() == "ai_stop_all":
             if not await _is_admin(message.bot, message.chat.id, user.telegram_id, settings.owner_id):
                 await message.answer("⛔ Остановить все запросы может только администратор группы или владелец бота.")
@@ -175,6 +184,9 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
         return
     # Не держим снимок SQLite, пока ждём предыдущий запрос пользователя.
     await session.commit()
+    if group_requests.is_clearing(message.chat.id):
+        await message.answer("⏳ Идёт очистка памяти группы. Попробуйте ещё раз через несколько секунд.")
+        return
     with group_requests.track(message.chat.id) as cancel_event:
         async with _group_lock(message.chat.id, user.telegram_id):
             if cancel_event.is_set():
@@ -251,6 +263,77 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
             if outcome.warnings:
                 footer += "\nℹ️ " + "; ".join(outcome.warnings)
             await message.answer(footer, parse_mode=None)
+
+
+async def _request_group_clear(message: Message, user: User, settings: Settings, scope: str) -> None:
+    chat_id = message.chat.id
+    if scope == "all" and not await _is_admin(message.bot, chat_id, user.telegram_id, settings.owner_id):
+        await message.answer("⛔ Историю всех участников может очистить только администратор группы или владелец бота.")
+        return
+    now = time.monotonic()
+    for key, item in list(_clear_confirmations.items()):
+        if item[3] <= now:
+            _clear_confirmations.pop(key, None)
+    if len(_clear_confirmations) >= 2048:
+        await message.answer("Слишком много подтверждений. Попробуйте позже.")
+        return
+    token = secrets.token_hex(8)
+    _clear_confirmations[token] = (chat_id, user.telegram_id, scope, now + 300)
+    rows = [[InlineKeyboardButton(text="🗑 Да, очистить", callback_data=f"g:clear:{token}")],
+            [InlineKeyboardButton(text="Отмена", callback_data=f"g:clear_cancel:{token}")]]
+    whom = "всех участников этой группы" if scope == "all" else "вашу в этой группе"
+    await message.answer(
+        f"Удалить сохранённую ботом историю /ai и диалогов двух ИИ — {whom}?\n\n"
+        "Это необратимо. Сообщения Telegram, личные диалоги, другие группы, баланс, настройки и журнал операций не удаляются. "
+        "Подтвердить может только автор команды в течение 5 минут. Для очистки дождитесь завершения всех запросов в группе.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode=None)
+
+
+@router.callback_query(F.data.startswith("g:clear:"))
+@router.callback_query(F.data.startswith("g:clear_cancel:"))
+async def group_clear_callback(callback: CallbackQuery, session=None, user: Optional[User] = None, settings: Optional[Settings] = None) -> None:
+    if not session or not user or not settings or not callback.message:
+        await callback.answer("Действие недоступно", show_alert=True)
+        return
+    token = callback.data.rsplit(":", 1)[-1]
+    entry = _clear_confirmations.get(token)
+    if not entry or entry[0] != callback.message.chat.id or entry[1] != user.telegram_id or entry[3] <= time.monotonic():
+        await callback.answer("Подтверждение устарело или принадлежит другому участнику.", show_alert=True)
+        return
+    chat_id, user_id, scope, _ = entry
+    if callback.data.startswith("g:clear_cancel:"):
+        _clear_confirmations.pop(token, None)
+        await callback.answer("Очистка отменена")
+        await show_menu(callback.message, "Очистка отменена; история не изменена.", edit=True)
+        return
+    if scope == "all" and not await _is_admin(callback.bot, chat_id, user_id, settings.owner_id):
+        await callback.answer("Права администратора не подтверждены.", show_alert=True)
+        return
+    if not group_requests.begin_clear(chat_id):
+        await callback.answer("Дождитесь завершения всех AI-запросов в этой группе или используйте /ai_stop_all.", show_alert=True)
+        return
+    try:
+        # Сначала заканчиваем прежний снимок SQLite и блокируем всех затронутых
+        # пользователей от параллельной очистки через личные настройки.
+        await session.commit()
+        ids = await group_memory.group_memory_user_ids(session, chat_id) if scope == "all" else {user_id}
+        async with AsyncExitStack() as stack:
+            locks = [_group_lock(chat_id, item) for item in sorted(ids)]
+            if any(lock.locked() for lock in locks):
+                await callback.answer("Дождитесь завершения групповых запросов затронутых участников.", show_alert=True)
+                return
+            for lock in locks:
+                await stack.enter_async_context(lock)
+            await session.commit()
+            await group_memory.clear_group_memory(session, chat_id, None if scope == "all" else user_id)
+            await session.commit()
+        _clear_confirmations.pop(token, None)
+    finally:
+        group_requests.end_clear(chat_id)
+    await callback.answer("Память очищена")
+    await show_menu(callback.message,
+        "✅ Сохранённая история " + ("всех участников этой группы" if scope == "all" else "ваша в этой группе")
+        + " очищена. Сообщения Telegram и личные диалоги не удалены.", edit=True)
 
 
 def _stop_all_text(count: int) -> str:
@@ -426,7 +509,7 @@ async def _send_welcome(chat_id: int, bot, username: str) -> None:
         "2. Напишите /ai вопрос или ответьте на моё сообщение — я учту его текст. Обычные сообщения и @упоминания не запускают ИИ.\n"
         "3. Администратор группы может открыть /group_settings и выбрать модель.\n"
         "4. /duel — ограниченный диалог двух моделей с подтверждением расходов.\n"
-        "5. Администратор может остановить запросы этой группы командой /ai_stop_all.\n\n"
+        "5. /clear_my_group — очистить свою память в этой группе; администратору: /clear_group_all и /ai_stop_all.\n\n"
         "По умолчанию NC списываются с автора запроса. Ответ виден всем в группе; "
         "ваш групповой контекст хранится отдельно от личного. "
         "Личные параметры для групп: в личном чате ⚙️ Настройки → 👥 В группах.\n"
