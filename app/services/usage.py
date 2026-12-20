@@ -99,7 +99,7 @@ async def record_error(
     if model is not None:
         model.errors_total += 1
         model.last_error = error_kind
-        if error_kind in {"unavailable", "auth", "quota"}:
+        if kind != "model_check" and error_kind in {"unavailable", "auth", "quota"}:
             from app.database.models import ModelStatus
 
             model.status = (

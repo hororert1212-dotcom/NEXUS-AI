@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
+import time
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -22,6 +24,8 @@ if TYPE_CHECKING:  # pragma: no cover
 logger = logging.getLogger(__name__)
 router = Router(name="admin_dashboard")
 _system_check_lock = asyncio.Lock()
+_model_check_lock = asyncio.Lock()
+_model_check_confirmations: dict[int, tuple[str, float, list]] = {}
 
 
 async def dashboard_text(
@@ -143,6 +147,88 @@ async def cb_system_check(callback: CallbackQuery, session: "AsyncSession", user
             report += "\n⚠️ Не удалось записать действие в аудит."
         try:
             await progress.edit_text(report, parse_mode="HTML")
+        except Exception:
+            await callback.message.answer(report, parse_mode="HTML")
+
+
+@router.callback_query(F.data == "a:model_check")
+async def cb_model_check_preview(callback: CallbackQuery, session: "AsyncSession", user: User, settings: Settings) -> None:
+    if await ensure_admin(callback, user, settings, Permission.MANAGE_KEYS) is None:
+        return
+    if callback.message.chat.type != "private":
+        await callback.answer("Запустите проверку в личном чате с ботом.", show_alert=True)
+        return
+    if _model_check_lock.locked():
+        await callback.answer("Проверка уже выполняется.", show_alert=True)
+        return
+    from app.services import model_check
+    selected, updated = await model_check.candidates(session, user, settings)
+    if not selected:
+        await callback.answer("Нет доступных моделей в рейтинге Polza. Обновите каталог и рейтинг.", show_alert=True)
+        return
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    token = secrets.token_urlsafe(8)
+    _model_check_confirmations[user.telegram_id] = (token, time.monotonic() + 300, selected)
+    b = InlineKeyboardBuilder()
+    b.button(text="▶️ Подтвердить платную проверку", callback_data=f"a:model_check_run:{token}")
+    b.button(text="Отмена", callback_data="a:model_check_cancel")
+    b.adjust(1)
+    await callback.answer()
+    await callback.message.answer(
+        f"⚠️ Будет проверено до {len(selected)} доступных моделей из топ-20 Polza "
+        f"(рейтинг от {updated or 'неизвестной даты'}, не мировой рейтинг). "
+        "Для каждой отправится реальный запрос «Привет» с лимитом 8 выходных токенов. "
+        "Это платно: NC списываются с владельца по действующим правилам, "
+        "а Polza может учесть расходы даже при ошибке или таймауте. Итоговая цена заранее не гарантирована. "
+        "История чата не используется и не сохраняется. Проверка последовательная и может занять несколько минут. "
+        "Подтверждение действует 5 минут и только один раз.", reply_markup=b.as_markup())
+
+
+@router.callback_query(F.data == "a:model_check_cancel")
+async def cb_model_check_cancel(callback: CallbackQuery, user: User, settings: Settings) -> None:
+    if await ensure_admin(callback, user, settings, Permission.MANAGE_KEYS) is None:
+        return
+    _model_check_confirmations.pop(user.telegram_id, None)
+    await callback.answer("Проверка отменена")
+    await callback.message.edit_text("Проверка отменена; запросы не отправлены.")
+
+
+@router.callback_query(F.data.startswith("a:model_check_run:"))
+async def cb_model_check_run(callback: CallbackQuery, session: "AsyncSession", user: User, settings: Settings) -> None:
+    if await ensure_admin(callback, user, settings, Permission.MANAGE_KEYS) is None:
+        return
+    if callback.message.chat.type != "private":
+        await callback.answer("Запустите проверку в личном чате с ботом.", show_alert=True)
+        return
+    confirmation = _model_check_confirmations.get(user.telegram_id)
+    token = callback.data.rsplit(":", 1)[-1]
+    if not confirmation or confirmation[0] != token or confirmation[1] < time.monotonic():
+        await callback.answer("Подтверждение устарело. Откройте проверку заново.", show_alert=True)
+        return
+    if _model_check_lock.locked():
+        await callback.answer("Проверка уже выполняется.", show_alert=True)
+        return
+    async with _model_check_lock:
+        _model_check_confirmations.pop(user.telegram_id, None)
+        await callback.answer("Запускаю проверку")
+        # Если предупреждение нельзя заменить, платные запросы не запускаются.
+        await callback.message.edit_text("⏳ Проверяю модели Polza: 0 / " + str(len(confirmation[2])))
+        try:
+            await log_action(session, user, settings, "model_check", "provider", "polza", "проверка топ-20")
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            await callback.message.edit_text("❌ Не удалось записать действие в аудит. Запросы не отправлены.")
+            return
+        from app.services import model_check
+        async def progress(done, total):
+            try:
+                await callback.message.edit_text(f"⏳ Проверяю модели Polza: {done} / {total}")
+            except Exception:
+                pass
+        report = await model_check.run(session, user, settings, confirmation[2], progress)
+        try:
+            await callback.message.edit_text(report, parse_mode="HTML")
         except Exception:
             await callback.message.answer(report, parse_mode="HTML")
 
