@@ -71,3 +71,22 @@ async def test_api_checkall_handler(monkeypatch, session, user_factory, settings
     # Список реестра перерисован со свежими статусами
     assert cb.message.edits, "список подключений не перерисован"
     assert "Реестр API" in cb.message.edits[0]
+
+
+async def test_api_pagination_routes_to_requested_page(monkeypatch):
+    """Кнопки страниц передают номер страницы в обработчик списка."""
+    from app.admin import providers as providers_admin
+
+    calls = []
+
+    async def allow(*args):
+        return object()
+
+    async def show_list(callback, session, user, settings, page):
+        calls.append(page)
+
+    monkeypatch.setattr(providers_admin, "ensure_admin", allow)
+    monkeypatch.setattr(providers_admin, "_show_list", show_list)
+    for data in ("a:api", "a:api:p:1", "a:api:p:0"):
+        await providers_admin.cb_api(SimpleNamespace(data=data), None, None, None, None)
+    assert calls == [0, 1, 0]

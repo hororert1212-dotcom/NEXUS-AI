@@ -79,10 +79,10 @@ async def cb_api(
         return
 
     # a:api или a:api:p:<page> — список
-    if parts[1] == "p" or (len(parts) == 2 and parts[1] in {"api"}):
+    if parts[1] == "api" and (len(parts) == 2 or (len(parts) == 4 and parts[2] == "p" and parts[3].isdigit())):
         page = 0
-        if parts[1] == "p" and len(parts) > 2 and parts[2].isdigit():
-            page = int(parts[2])
+        if len(parts) == 4:
+            page = int(parts[3])
         await _show_list(callback, session, user, settings, page)
         return
 
