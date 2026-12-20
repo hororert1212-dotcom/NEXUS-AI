@@ -72,3 +72,19 @@ async def test_real_chat_reports_reserved_credits(session, user_factory, setting
     outcome = await chat_service.handle_text(session, user, settings, "Привет", on_reserved=lambda m, c: updates.append((m, c)))
     assert outcome.ok and len(updates) == 1 and updates[0][1] > 0
     assert updates[0][1] >= outcome.credits_spent
+
+
+async def test_stream_progress_shows_draft_then_clears_it(monkeypatch):
+    monkeypatch.setattr(request_progress, "INTERVAL", 0.01)
+    status = SimpleNamespace(edit_text=AsyncMock())
+    target = SimpleNamespace(answer=AsyncMock(return_value=status))
+    async def operation(reserve, delta):
+        reserve("Qwen", Decimal("10"))
+        delta("Привет, ")
+        await asyncio.sleep(0.025)
+        delta("мир!")
+        return ChatOutcome(ok=True, text="Привет, мир!", credits_spent=Decimal("1"))
+    await request_progress.run_with_progress(target, operation, streaming=True)
+    updates = [call.args[0] for call in status.edit_text.await_args_list]
+    assert any("Черновик ответа" in update and "Привет" in update for update in updates)
+    assert "Черновик" not in updates[-1] and "Списано: 1 NC" in updates[-1]

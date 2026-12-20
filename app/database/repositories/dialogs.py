@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Optional
 
 from sqlalchemy import delete, select
 
-from app.database.models import Dialog, DialogMessage, User
+from app.database.models import AIModel, Dialog, DialogMessage, User
 
 if TYPE_CHECKING:  # pragma: no cover
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +31,11 @@ async def get_active_dialog(
 async def create_dialog(
     session: "AsyncSession", user_id: int, title: str = "Новый диалог"
 ) -> Dialog:
-    dialog = Dialog(user_id=user_id, title=title, created_at=datetime.utcnow())
+    default_slug = (await session.execute(
+        select(AIModel.slug).where(AIModel.is_default.is_(True), AIModel.enabled.is_(True))
+        .order_by(AIModel.priority, AIModel.id).limit(1)
+    )).scalar_one_or_none()
+    dialog = Dialog(user_id=user_id, title=title, model_slug=default_slug, created_at=datetime.utcnow())
     session.add(dialog)
     await session.flush()
     user = await session.get(User, user_id)

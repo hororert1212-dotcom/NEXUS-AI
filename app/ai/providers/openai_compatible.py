@@ -7,8 +7,9 @@ POST {base_url}/chat/completions, Authorization: Bearer <key>.
 
 from __future__ import annotations
 
+import json
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 import httpx
 
@@ -150,6 +151,71 @@ class OpenAICompatibleProvider(BaseProvider):
             latency_ms=latency,
             finish_reason=choices[0].get("finish_reason"),
         )
+
+    async def chat_stream(
+        self, model: str, messages: list[ChatMessage], *,
+        on_delta: Callable[[str], None], max_tokens: int = 2048,
+        timeout: Optional[float] = None,
+    ) -> ChatResult:
+        """Поток OpenAI-compatible SSE; частичный ответ не считается успехом."""
+        body = {"model": model, "messages": _to_payload(messages),
+                "max_tokens": max_tokens, "stream": True,
+                "stream_options": {"include_usage": True}}
+        started = time.perf_counter()
+        parts: list[str] = []
+        usage = Usage()
+        finished = False
+        finish_reason = None
+        model_raw = model
+        try:
+            async with self._client.stream("POST", "/chat/completions", json=body,
+                                           timeout=timeout or self.timeout) as response:
+                if response.status_code >= 400:
+                    content = await response.aread()
+                    detail = redact(content.decode("utf-8", errors="replace"))[:400]
+                    raise ProviderError(_classify_status(response.status_code, detail), detail,
+                                        status_code=response.status_code)
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data_line = line[5:].strip()
+                    if data_line == "[DONE]":
+                        finished = True
+                        break
+                    if not data_line:
+                        continue
+                    try:
+                        data = json.loads(data_line)
+                        if not isinstance(data, dict):
+                            raise ValueError("invalid event")
+                        if data.get("error"):
+                            raise ProviderError(ProviderErrorKind.UNKNOWN, "stream error")
+                        model_raw = str(data.get("model") or model_raw)
+                        raw = data.get("usage") or {}
+                        if raw:
+                            usage = Usage(tokens_in=int(raw.get("prompt_tokens") or 0),
+                                          tokens_out=int(raw.get("completion_tokens") or 0))
+                        for choice in data.get("choices") or []:
+                            delta = (choice.get("delta") or {}).get("content") or ""
+                            if isinstance(delta, str) and delta:
+                                parts.append(delta)
+                                try:
+                                    on_delta(delta)
+                                except Exception:
+                                    pass  # отображение не влияет на расчёт запроса
+                            if choice.get("finish_reason"):
+                                finish_reason = str(choice["finish_reason"])
+                    except (ValueError, TypeError, AttributeError) as exc:
+                        raise ProviderError(ProviderErrorKind.UNKNOWN, "invalid stream event") from exc
+        except httpx.TimeoutException as exc:
+            raise ProviderError(ProviderErrorKind.TIMEOUT, "request timed out") from exc
+        except httpx.HTTPError as exc:
+            raise ProviderError(ProviderErrorKind.UNAVAILABLE, redact(str(exc))) from exc
+        if not finished:
+            raise ProviderError(ProviderErrorKind.UNAVAILABLE, "stream interrupted")
+        return ChatResult(text="".join(parts), usage=usage, model_raw=model_raw,
+                          latency_ms=(time.perf_counter() - started) * 1000,
+                          finish_reason=finish_reason)
 
     async def list_models(self) -> list[str]:
         try:

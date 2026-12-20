@@ -94,6 +94,7 @@ async def handle_text(
     max_tokens: Optional[int] = None,
     max_user_text: int = MAX_USER_TEXT,
     on_reserved: Optional[Callable[[str, Decimal], None]] = None,
+    on_delta: Optional[Callable[[str], None]] = None,
 ) -> ChatOutcome:
     """Полный цикл текстового AI-запроса."""
     text = (text or "").strip()
@@ -189,11 +190,17 @@ async def handle_text(
     start = time.perf_counter()
     adapter = registry.get_adapter(provider, settings)
     try:
-        result = await adapter.chat(
+        chat_method = adapter.chat
+        stream_args = {}
+        if provider.name == "ollama" and on_delta is not None and callable(getattr(adapter, "chat_stream", None)):
+            chat_method = adapter.chat_stream
+            stream_args["on_delta"] = on_delta
+        result = await chat_method(
             model.slug,
             messages,
             max_tokens=max_tokens or settings.ai_default_max_tokens,
             timeout=float(model.timeout_s or settings.request_timeout_s),
+            **stream_args,
         )
     except ProviderError as exc:
         latency = (time.perf_counter() - start) * 1000

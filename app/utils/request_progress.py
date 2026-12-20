@@ -19,23 +19,30 @@ API_TIMEOUT = 4.0
 
 async def run_with_progress(
     target: "Message",
-    operation: Callable[[Callable[[str, Decimal], None]], Awaitable["ChatOutcome"]],
+    operation: Callable[..., Awaitable["ChatOutcome"]],
+    *, streaming: bool = False,
 ) -> "ChatOutcome":
     """Время обновляется периодически; резерв не является фактическим расходом."""
     started = time.monotonic()
     status = None
     model_name = None
     reserved = None
+    preview = ""
 
     def on_reserved(model: str, amount: Decimal) -> None:
         nonlocal model_name, reserved
         model_name, reserved = model, amount
 
+    def on_delta(chunk: str) -> None:
+        nonlocal preview
+        preview = (preview + chunk)[-1500:]
+
     def elapsed() -> int:
         return int(time.monotonic() - started)
 
     def current_text() -> str:
-        lines = ["⏳ Запрос к ИИ", f"Время: {elapsed()} сек."]
+        stage = "✍️ Модель формирует ответ" if preview else ("🧠 Ожидание ответа модели" if model_name else "⚙️ Подготовка запроса")
+        lines = [stage, f"Время: {elapsed()} сек."]
         if model_name is not None:
             lines.append(f"Модель: {model_name}")
         if reserved is not None:
@@ -43,6 +50,8 @@ async def run_with_progress(
         else:
             lines.append("Расчёт резерва…")
         lines.append("Итоговый расход станет известен после ответа.")
+        if preview:
+            lines.append("\nЧерновик ответа (показывается постепенно):\n" + preview)
         return "\n".join(lines)
 
     async def safe_edit(text: str) -> None:
@@ -65,7 +74,7 @@ async def run_with_progress(
 
     updater = asyncio.create_task(update_loop()) if status is not None else None
     try:
-        outcome = await operation(on_reserved)
+        outcome = await operation(on_reserved, on_delta) if streaming else await operation(on_reserved)
     except BaseException:
         if updater is not None:
             updater.cancel()

@@ -133,9 +133,9 @@ async def cmd_new(
     text = f"➕ Новый диалог создан (#{dialog.id}). Можете писать!"
     if isinstance(event, CallbackQuery):
         await event.answer("Новый диалог создан", show_alert=False)
-        await event.message.answer(text, reply_markup=chat_kb("AUTO"))
+        await event.message.answer(text, reply_markup=chat_kb(dialog.model_slug or "AUTO"))
     else:
-        await event.answer(text, reply_markup=chat_kb("AUTO"))
+        await event.answer(text, reply_markup=chat_kb(dialog.model_slug or "AUTO"))
 
 
 @router.message(Command("models"))
@@ -175,10 +175,11 @@ async def handle_text_message(
     preferred = await _current_model(session, user)
     outcome = await run_with_progress(
         message,
-        lambda on_reserved: chat_service.handle_text(
+        lambda on_reserved, on_delta: chat_service.handle_text(
             session, user, settings, text, preferred_slug=preferred,
-            max_tokens=max_tokens, on_reserved=on_reserved,
+            max_tokens=max_tokens, on_reserved=on_reserved, on_delta=on_delta,
         ),
+        streaming=True,
     )
     await _send_ai_answer(message, outcome, user)
 
@@ -424,12 +425,13 @@ async def cb_regen(
     preferred = await _current_model(session, user)
     outcome = await run_with_progress(
         callback.message,
-        lambda on_reserved: chat_service.handle_text(
+        lambda on_reserved, on_delta: chat_service.handle_text(
             session, user, settings, last_user.content,
             preferred_slug=preferred,
             max_tokens=LENGTH_TOKENS.get(length, settings.ai_default_max_tokens),
-            on_reserved=on_reserved,
+            on_reserved=on_reserved, on_delta=on_delta,
         ),
+        streaming=True,
     )
     if not outcome.ok:
         await callback.message.answer(outcome.user_error or "Ошибка.")

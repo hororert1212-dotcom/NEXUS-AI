@@ -54,6 +54,16 @@ async def menu_text(
         dialog = await session.get(Dialog, user.active_dialog_id)
         if dialog is not None and dialog.model_slug:
             model_label = dialog.model_slug
+    else:
+        from sqlalchemy import select
+        from app.database.models import AIModel
+
+        default_model = (await session.execute(
+            select(AIModel).where(AIModel.is_default.is_(True), AIModel.enabled.is_(True))
+            .order_by(AIModel.priority, AIModel.id).limit(1)
+        )).scalar_one_or_none()
+        if default_model is not None:
+            model_label = default_model.display_name + " (по умолчанию)"
 
     # Остаток сообщений
     states = await limits_service.state(session, user.telegram_id, plan.value)
@@ -70,6 +80,19 @@ async def menu_text(
 
     balance = await credits_service.balance(session, user.telegram_id)
 
+    # Последний ответ только текущего пользователя: реальное время запроса,
+    # а не обещанная скорость модели или производительность устройства.
+    from sqlalchemy import select
+    from app.database.models import RequestStat
+    last = (await session.execute(
+        select(RequestStat).where(
+            RequestStat.user_id == user.telegram_id, RequestStat.status == "ok",
+            RequestStat.kind == "chat", RequestStat.latency_ms > 0,
+            RequestStat.tokens_out > 0,
+        ).order_by(RequestStat.id.desc()).limit(1)
+    )).scalar_one_or_none()
+    speed = "—" if last is None else f"≈ {last.tokens_out * 1000 / last.latency_ms:.1f} токенов/с"
+
     return (
         "╭──────────────────────────╮\n"
         "│       ✦ NEXUS AI         │\n"
@@ -78,7 +101,8 @@ async def menu_text(
         f"🤖 Модель: {model_label}\n"
         f"💎 Подписка: {plan.value.upper()}\n"
         f"⚡ Сообщения: {msgs_txt}\n"
-        f"🪙 AI-кредиты: {balance:g} NC\n\n"
+        f"🪙 AI-кредиты: {balance:g} NC\n"
+        f"⏱ Скорость последнего ответа: {speed} (с учётом ожидания)\n\n"
         "Чем займёмся сегодня?"
     )
 
