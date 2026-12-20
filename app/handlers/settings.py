@@ -10,6 +10,7 @@ from aiogram.types import CallbackQuery, Message
 
 from app.database.models import User
 from app.keyboards.user import settings_kb
+from app.states import PersonalCleanupStates
 
 if TYPE_CHECKING:  # pragma: no cover
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,3 +69,129 @@ async def cb_deldata(callback: CallbackQuery) -> None:
         "Действие необратимо. Продолжить?",
         delete_data_kb(1),
     )
+
+
+@router.callback_query(F.data.startswith("u:default_models:"))
+async def default_models(callback: CallbackQuery, session, user: User, settings) -> None:
+    if callback.message.chat.type != 'private' or callback.message.chat.id != user.telegram_id:
+        await callback.answer('Доступно в личном чате.', show_alert=True)
+        return
+    from app.ai.router import list_for_user
+    from app.services.limits import effective_plan
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    from app.services.settings_service import get_raw
+    try:
+        page = max(0, int(callback.data.rsplit(':', 1)[-1]))
+    except ValueError:
+        await callback.answer('Некорректная страница', show_alert=True)
+        return
+    entries = [(m, p) for m, p, usable, allowed in await list_for_user(session, effective_plan(user, settings).value, settings) if usable and allowed]
+    pages = max(1, (len(entries) + 7) // 8)
+    page = min(page, pages - 1)
+    selected = await get_raw(session, f'personal_default_model:{user.telegram_id}')
+    b = InlineKeyboardBuilder()
+    for model, provider in entries[page*8:(page+1)*8]:
+        marker = '✅ ' if selected == 'slug:' + model.slug else ''
+        b.button(text=f'{marker}{model.display_name}', callback_data=f'u:default_pick:{model.id}')
+    if page:
+        b.button(text='⬅️ Предыдущая', callback_data=f'u:default_models:{page-1}')
+    if page + 1 < pages:
+        b.button(text='Следующая ➡️', callback_data=f'u:default_models:{page+1}')
+    b.button(text='🤖 AUTO', callback_data='u:default_pick:0')
+    b.button(text='⬅️ Настройки', callback_data='m:settings')
+    b.adjust(1)
+    await callback.answer()
+    await callback.message.answer(f'🤖 Модель по умолчанию для новых личных диалогов · {page+1}/{pages}\nСуществующие диалоги и группы не изменятся.', reply_markup=b.as_markup())
+
+
+@router.callback_query(F.data.startswith('u:default_pick:'))
+async def default_pick(callback: CallbackQuery, session, user: User, settings) -> None:
+    if callback.message.chat.type != 'private' or callback.message.chat.id != user.telegram_id:
+        await callback.answer('Доступно в личном чате.', show_alert=True)
+        return
+    from app.ai import registry
+    from app.database.models import AIModel, Provider
+    from app.services.limits import effective_plan
+    from app.services.settings_service import set_value
+    try:
+        model_id = int(callback.data.rsplit(':', 1)[-1])
+    except ValueError:
+        await callback.answer('Модель не найдена', show_alert=True)
+        return
+    value, label = 'auto', 'AUTO'
+    if model_id:
+        model = await session.get(AIModel, model_id)
+        provider = await session.get(Provider, model.provider_id) if model else None
+        if not model or not provider or not registry.model_usable(model, provider, settings):
+            await callback.answer('Модель недоступна', show_alert=True)
+            return
+        try:
+            registry.ensure_access(model, effective_plan(user, settings).value)
+            from app.ai.pricing import is_polza, model_credit_rate
+            if is_polza(provider):
+                await model_credit_rate(session, model)
+        except (registry.ModelAccessError, ValueError):
+            await callback.answer('Модель или её тариф недоступны', show_alert=True)
+            return
+        value, label = 'slug:' + model.slug, model.display_name
+    await set_value(session, f'personal_default_model:{user.telegram_id}', value, user.telegram_id)
+    await session.commit()
+    await callback.answer('Сохранено')
+    await callback.message.answer(f'✅ По умолчанию для новых личных диалогов: {label}. Создайте /new; текущий диалог и группы не изменены.', parse_mode=None)
+
+
+@router.callback_query(F.data == 'u:autodelete')
+async def personal_autodelete(callback: CallbackQuery, user: User, state) -> None:
+    if callback.message.chat.type != 'private' or callback.message.chat.id != user.telegram_id:
+        await callback.answer('Доступно в личном чате.', show_alert=True)
+        return
+    from app.states import PersonalCleanupStates
+    from app.services.message_cleanup import manager
+    interval = manager.chat_intervals.get(user.telegram_id, manager.interval)
+    await state.set_state(PersonalCleanupStates.interval)
+    await callback.answer()
+    await callback.message.answer(f'🧹 Автоудаление сообщений бота в этом ЛС: {interval} сек. Введите, например, 30 сек, 5 мин, 2 ч; 0 — выключить. /cancel — отмена. Меняется только этот чат; старые сроки при изменении сохраняются, при 0 — отменяются. Таймер может удалить активное меню.')
+
+
+@router.message(PersonalCleanupStates.interval, F.text & ~F.text.startswith('/'))
+async def personal_autodelete_value(message: Message, session, user: User, state) -> None:
+    if message.chat.type != 'private' or message.chat.id != user.telegram_id:
+        return
+    from app.services.message_cleanup import CHAT_SETTING, manager, parse_interval
+    from app.services.settings_service import set_value
+    try:
+        seconds = parse_interval(message.text)
+    except ValueError as exc:
+        await message.answer(f'❌ {exc}')
+        return
+    await set_value(session, CHAT_SETTING + str(message.chat.id), seconds, user.telegram_id)
+    await session.commit()
+    try:
+        await manager.configure_chat(message.chat.id, seconds)
+    except Exception:
+        await state.clear()
+        await message.answer('⚠️ Настройка сохранена, но применить её сейчас не удалось. Перезапустите бота.')
+        return
+    await state.clear()
+    await message.answer(f'✅ Автоудаление в этом ЛС: {seconds} сек.' if seconds else '✅ Автоудаление в этом ЛС выключено; ожидающие удаления этого чата отменены.')
+
+
+@router.callback_query(F.data == 'u:clear_bot')
+async def personal_clear_bot(callback: CallbackQuery, user: User, session) -> None:
+    if callback.message.chat.type != 'private' or callback.message.chat.id != user.telegram_id:
+        await callback.answer('Доступно в личном чате.', show_alert=True)
+        return
+    from app.services.message_controls import prepare
+    await session.commit()
+    await callback.answer()
+    await prepare(callback.message, user.telegram_id)
+
+
+@router.callback_query(F.data.startswith('clean:'))
+async def personal_clear_confirm(callback: CallbackQuery, user: User, session) -> None:
+    if callback.message.chat.type != 'private' or callback.message.chat.id != user.telegram_id:
+        await callback.answer('Доступно в личном чате.', show_alert=True)
+        return
+    from app.services.message_controls import confirm
+    await session.commit()
+    await confirm(callback, user.telegram_id)

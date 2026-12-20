@@ -714,3 +714,11 @@ class PendingBotMessageDeletion(Base):
     message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     delete_after: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class TrackedBotMessage(Base):
+    """Только идентификаторы исходящих сообщений бота для ручного удаления."""
+    __tablename__ = "tracked_bot_messages"
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    message_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)

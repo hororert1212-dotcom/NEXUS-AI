@@ -210,7 +210,7 @@ async def handle_text_message(
     outcome = await run_with_progress(
         message,
         lambda on_reserved, on_delta, on_estimate: chat_service.handle_text(
-            session, user, settings, text, preferred_slug=preferred,
+            session, user, settings, text, preferred_slug=preferred, require_preferred=bool(preferred),
             max_tokens=max_tokens, on_reserved=on_reserved, on_delta=on_delta, on_estimate=on_estimate,
         ),
         streaming=True,
@@ -595,7 +595,7 @@ async def cb_regen(
         callback.message,
         lambda on_reserved, on_delta, on_estimate: chat_service.handle_text(
             session, user, settings, last_user.content,
-            preferred_slug=preferred,
+            preferred_slug=preferred, require_preferred=bool(preferred),
             max_tokens=LENGTH_TOKENS.get(length, settings.ai_default_max_tokens),
             on_reserved=on_reserved, on_delta=on_delta, on_estimate=on_estimate,
         ),

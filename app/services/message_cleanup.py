@@ -10,12 +10,13 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.types import Message
 from sqlalchemy import delete, select
 
-from app.database.models import PendingBotMessageDeletion
+from app.database.models import PendingBotMessageDeletion, TrackedBotMessage, Setting
 from app.database.session import create_session
 from app.services.settings_service import get_raw
 
 logger = logging.getLogger(__name__)
 SETTING = 'bot_message_delete_seconds'
+CHAT_SETTING = 'bot_message_delete_chat:'
 MAX_SECONDS = 47 * 3600
 METHODS = {'sendMessage', 'sendPhoto', 'sendDocument', 'sendVideo', 'sendAudio',
            'sendVoice', 'sendAnimation', 'sendVideoNote', 'sendSticker', 'sendMediaGroup'}
@@ -44,23 +45,27 @@ class MessageCleanup:
         self.lock = asyncio.Lock()
         self.task = None
         self.generation = 0
+        self.chat_intervals: dict[int, int] = {}
+        self.chat_generations: dict[int, int] = {}
+        self._last_prune = 0.0
 
     async def start(self, bot):
         async with create_session() as session:
             raw = await get_raw(session, SETTING)
+            rows = (await session.execute(select(Setting).where(Setting.key.like(CHAT_SETTING + '%')))).scalars().all()
+            self.chat_intervals = {}
+            for row in rows:
+                try:
+                    chat_id, seconds = int(row.key[len(CHAT_SETTING):]), int(row.value)
+                    if 0 <= seconds <= MAX_SECONDS:
+                        self.chat_intervals[chat_id] = seconds
+                except (ValueError, TypeError):
+                    continue
         try:
             interval = int(raw or 0)
         except (ValueError, TypeError):
             interval = 0
         self.interval = interval if 1 <= interval <= MAX_SECONDS else 0
-        if not self.interval:
-            self.generation += 1
-            while not self.queue.empty():
-                self.queue.get_nowait()
-                self.queue.task_done()
-            async with create_session() as session:
-                await session.execute(delete(PendingBotMessageDeletion))
-                await session.commit()
         self.task = asyncio.create_task(self._loop(bot), name='message-cleanup')
 
     async def stop(self):
@@ -80,32 +85,44 @@ class MessageCleanup:
                     break
 
     async def configure(self, seconds: int):
-        # Выключение отменяет ожидающие задачи, кроме уже завершённых удалений.
+        # Старый системный параметр остаётся значением по умолчанию для чатов без своей настройки.
         async with self.lock:
             self.interval = seconds
             if not seconds:
                 self.generation += 1
-                while not self.queue.empty():
-                    self.queue.get_nowait()
-                    self.queue.task_done()
                 async with create_session() as session:
-                    await session.execute(delete(PendingBotMessageDeletion))
+                    stmt = delete(PendingBotMessageDeletion)
+                    if self.chat_intervals:
+                        stmt = stmt.where(PendingBotMessageDeletion.chat_id.not_in(self.chat_intervals.keys()))
+                    await session.execute(stmt)
+                    await session.commit()
+
+    async def configure_chat(self, chat_id: int, seconds: int):
+        async with self.lock:
+            self.chat_intervals[chat_id] = seconds
+            if not seconds:
+                self.chat_generations[chat_id] = self.chat_generations.get(chat_id, 0) + 1
+                async with create_session() as session:
+                    await session.execute(delete(PendingBotMessageDeletion).where(PendingBotMessageDeletion.chat_id == chat_id))
                     await session.commit()
 
     async def middleware(self, make_request, bot, method):
         result = await make_request(bot, method)
-        if not self.interval or getattr(method, '__api_method__', '') not in METHODS or getattr(method, 'business_connection_id', None):
+        if getattr(method, '__api_method__', '') not in METHODS or getattr(method, 'business_connection_id', None):
             return result
         values = result if isinstance(result, list) else [result]
         for message in values:
             if not isinstance(message, Message) or message.chat.type not in {'private', 'group', 'supergroup'}:
                 continue
             sent = message.date.astimezone(timezone.utc).replace(tzinfo=None) if message.date.tzinfo else message.date
-            entry = (self.generation, message.chat.id, message.message_id, sent, sent + timedelta(seconds=self.interval))
+            chat_id = message.chat.id
+            seconds = self.chat_intervals.get(chat_id, self.interval)
+            due = sent + timedelta(seconds=seconds) if seconds else None
+            entry = (self.generation, self.chat_generations.get(chat_id, 0), chat_id, message.message_id, sent, due, chat_id in self.chat_intervals)
             try:
                 self.queue.put_nowait(entry)
             except asyncio.QueueFull:
-                logger.warning('Очередь автоудаления заполнена; сообщение не запланировано')
+                logger.warning('Очередь учёта сообщений заполнена; сообщение не запланировано')
         return result
 
     async def _persist_queue(self):
@@ -116,8 +133,14 @@ class MessageCleanup:
             return
         try:
             async with create_session() as session:
-                session.add_all([PendingBotMessageDeletion(chat_id=c, message_id=m, sent_at=sent, delete_after=due)
-                                 for generation, c, m, sent, due in batch if generation == self.generation and self.interval])
+                for generation, chat_generation, c, m, sent, due, explicit in batch:
+                    # Идентификаторы сохраняем даже при выключенном таймере.
+                    if await session.get(TrackedBotMessage, (c, m)) is None:
+                        session.add(TrackedBotMessage(chat_id=c, message_id=m, sent_at=sent))
+                    valid = (chat_generation == self.chat_generations.get(c, 0)
+                             and (explicit or generation == self.generation))
+                    if due and valid:
+                        session.add(PendingBotMessageDeletion(chat_id=c, message_id=m, sent_at=sent, delete_after=due))
                 await session.commit()
         except BaseException:
             for item in batch:
@@ -133,6 +156,11 @@ class MessageCleanup:
     async def _delete_due(self, bot):
         now = datetime.utcnow()
         async with create_session() as session:
+            import time
+            if time.monotonic() - self._last_prune > 300:
+                await session.execute(delete(TrackedBotMessage).where(TrackedBotMessage.sent_at < now - timedelta(hours=48)))
+                await session.commit()
+                self._last_prune = time.monotonic()
             rows = (await session.execute(select(PendingBotMessageDeletion).where(
                 PendingBotMessageDeletion.delete_after <= now).order_by(PendingBotMessageDeletion.delete_after).limit(50))).scalars().all()
             # Не удерживаем транзакцию БД во время сетевого запроса.
@@ -140,11 +168,12 @@ class MessageCleanup:
             await session.rollback()
         for row_id, chat_id, message_id, sent_at in items:
             retry = False
+            deleted = False
             if now - sent_at >= timedelta(hours=48):
                 logger.warning('Не удалось удалить сообщение бота: срок Telegram истёк')
             else:
                 try:
-                    await asyncio.wait_for(bot.delete_message(chat_id, message_id), timeout=8)
+                    deleted = await asyncio.wait_for(bot.delete_message(chat_id, message_id), timeout=8) is True
                 except (TelegramBadRequest, TelegramForbiddenError):
                     logger.warning('Telegram не удалил сообщение бота (недоступно или нет прав)')
                 except TelegramRetryAfter as exc:
@@ -160,6 +189,8 @@ class MessageCleanup:
                         row.delete_after = datetime.utcnow() + timedelta(seconds=delay)
                     else:
                         await session.delete(row)
+                    if deleted:
+                        await session.execute(delete(TrackedBotMessage).where(TrackedBotMessage.chat_id == chat_id, TrackedBotMessage.message_id == message_id))
                     await session.commit()
 
     async def _loop(self, bot):
@@ -167,8 +198,7 @@ class MessageCleanup:
             try:
                 async with self.lock:
                     await self._persist_queue()
-                    if self.interval:
-                        await self._delete_due(bot)
+                    await self._delete_due(bot)
             except asyncio.CancelledError:
                 raise
             except Exception:

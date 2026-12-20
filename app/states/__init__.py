@@ -38,6 +38,10 @@ class CreditPurchaseStates(StatesGroup):
     amount = State()
 
 
+class PersonalCleanupStates(StatesGroup):
+    interval = State()
+
+
 class AdminStates(StatesGroup):
     """Административные формы."""
     user_search = State()

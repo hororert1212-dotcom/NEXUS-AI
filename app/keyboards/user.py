@@ -251,6 +251,9 @@ def settings_kb(mute: bool, notify: bool) -> InlineKeyboardMarkup:
         text=f"🔔 Лимиты: {'вкл' if notify else 'выкл'}",
         callback_data="u:notify",
     )
+    b.button(text="🤖 Модель по умолчанию в ЛС", callback_data="u:default_models:0")
+    b.button(text="🧹 Автоудаление в ЛС", callback_data="u:autodelete")
+    b.button(text="🗑 Удалить сообщения бота в ЛС", callback_data="u:clear_bot")
     b.button(text="👥 В группах", callback_data="gp:home")
     b.button(text="🗑 Удалить мои данные", callback_data="u:deldata")
     b.button(text="⬅️ Назад", callback_data="m:menu")

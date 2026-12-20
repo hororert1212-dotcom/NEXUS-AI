@@ -75,7 +75,9 @@ async def test_disabled_cancels_queued_and_persisted_without_touching_messages(d
         if mid == 1:
             await service._persist_queue()
     await service.configure(0)
-    assert service.interval == 0 and service.queue.empty()
+    assert service.interval == 0
+    await service._persist_queue()
+    assert service.queue.empty()
     bot = SimpleNamespace(delete_message=AsyncMock())
     await service._delete_due(bot)
     bot.delete_message.assert_not_awaited()

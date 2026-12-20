@@ -35,6 +35,13 @@ async def create_dialog(
         select(AIModel.slug).where(AIModel.is_default.is_(True), AIModel.enabled.is_(True))
         .order_by(AIModel.priority, AIModel.id).limit(1)
     )).scalar_one_or_none()
+    from app.services.settings_service import get_raw
+    personal_default = await get_raw(session, f"personal_default_model:{user_id}")
+    if personal_default == "auto":
+        default_slug = None
+    elif personal_default and personal_default.startswith("slug:"):
+        # Сохраняем ID модели даже при её удалении: запрос не подменится на AUTO.
+        default_slug = personal_default[5:]
     dialog = Dialog(user_id=user_id, title=title, model_slug=default_slug, created_at=datetime.utcnow())
     session.add(dialog)
     await session.flush()
