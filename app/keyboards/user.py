@@ -87,13 +87,13 @@ def chat_kb(model_label: str = "AUTO") -> InlineKeyboardMarkup:
 
 
 def models_list_kb(
-    entries: list[tuple[str, str, bool, bool]], page: int, total_pages: int, order: str = "default"
+    entries: list[tuple[int, str, bool, bool, bool]], page: int, total_pages: int, order: str = "default"
 ) -> InlineKeyboardMarkup:
-    """entries: (slug, display, usable, allowed)."""
+    """entries: (id, название, доступна, тариф разрешён, проверена)."""
     b = InlineKeyboardBuilder()
-    for slug, display, usable, allowed in entries:
-        mark = "✅" if usable else ("🔒" if not allowed else "⚙️")
-        b.button(text=f"{mark} {display}", callback_data=f"c:pick:{slug}")
+    for model_id, display, usable, allowed, verified in entries:
+        mark = ("🟢" if verified else "✅") if usable else ("🔒" if not allowed else "⚙️")
+        b.button(text=f"{mark} {display}", callback_data=f"c:pickid:{model_id}")
     nav = []
     if page > 0:
         nav.append(("⬅️", f"c:models:{page - 1}:{order}"))

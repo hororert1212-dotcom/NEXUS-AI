@@ -208,7 +208,7 @@ async def _show_models(
     order: str = "default",
 ) -> None:
     from app.services.limits import effective_plan
-    from app.ai.model_sort import SORT_LABELS, sort_entries
+    from app.ai.model_sort import SORT_LABELS, sort_entries, availability_rank, verified_working
     if order not in SORT_LABELS:
         order = "default"
     plan = effective_plan(user, settings).value
@@ -223,11 +223,14 @@ async def _show_models(
                 await model_credit_rate(session, model)
             except PricingConfigurationError:
                 usable = False
+        if model.status == "quota":
+            usable = False
         checked_entries.append((model, provider, usable, allowed))
-    entries = checked_entries
+    # Стабильная группировка сохраняет выбранную сортировку внутри каждого раздела.
+    entries = sorted(checked_entries, key=lambda e: availability_rank(e[0], e[2]))
     # (model, provider, usable, allowed)
     rows = [
-        (m.slug, m.display_name, usable, allowed)
+        (m.id, m.display_name, usable, allowed, verified_working(m))
         for m, _p, usable, allowed in entries
     ]
     total_pages = max(1, (len(rows) + PAGE_SIZE - 1) // PAGE_SIZE)
@@ -257,7 +260,7 @@ async def _show_models(
     text = (
         f"🤖 <b>Выбор нейросети</b> · сортировка: {SORT_LABELS[order]}\n"
         "Мощность: нет достоверного общего рейтинга. Цены Polza обновляются перед запросом.\n\n"
-        "✅ — доступна, 🔒 — не входит в тариф, ⚙️ — не настроена.\n"
+        "🟢 — ранее ответила или проверена, ✅ — настроена, но не проверена, 🔒 — не входит в тариф, ⚙️ — недоступна.\n"
         "Все модели расходуют NC. AUTO сам выбирает модель и её тариф.\n"
         "Если провайдер не передал расход, используется приблизительная оценка.\n\n"
         + "\n".join(prices)
@@ -286,18 +289,23 @@ async def cb_models_page(
     await _show_models(callback, session, user, settings, page, order)
 
 
-@router.callback_query(F.data.startswith("c:pick:"))
+@router.callback_query(F.data.startswith("c:pick:") | F.data.startswith("c:pickid:"))
 async def cb_pick_model(
     callback: CallbackQuery,
     session: "AsyncSession",
     user: User,
     settings: Settings,
 ) -> None:
-    slug = callback.data.split(":", 2)[2]
+    value = callback.data.split(":", 2)[2]
     from app.services.limits import effective_plan
 
     plan = effective_plan(user, settings).value
-    model, provider = await registry.get_model(session, slug)
+    if callback.data.startswith("c:pickid:"):
+        from app.database.models import AIModel, Provider
+        model = await session.get(AIModel, int(value)) if value.isdigit() else None
+        provider = await session.get(Provider, model.provider_id) if model else None
+    else:
+        model, provider = await registry.get_model(session, value)
     if model is None or provider is None:
         await callback.answer("Модель не найдена", show_alert=True)
         return
@@ -320,7 +328,7 @@ async def cb_pick_model(
         return
 
     dialog = await history_service.get_or_create_active(session, user)
-    dialog.model_slug = slug
+    dialog.model_slug = model.slug
     await session.commit()
     await callback.answer(f"Модель: {model.display_name}", show_alert=False)
     await _show_chat(callback, session, user, settings)

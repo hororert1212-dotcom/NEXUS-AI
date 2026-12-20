@@ -63,14 +63,22 @@ async def _available_models(session, user: User, settings: Settings) -> list[AIM
         .order_by(AIModel.priority, AIModel.id)
     )).all()
     available = []
+    from app.ai.pricing import is_polza, model_credit_rate, PricingConfigurationError
     for model, provider in rows:
-        if not registry.model_usable(model, provider, settings):
+        if not registry.model_usable(model, provider, settings) or model.status == "quota":
             continue
         try:
             registry.ensure_access(model, plan)
         except registry.ModelAccessError:
             continue
+        if is_polza(provider):
+            try:
+                await model_credit_rate(session, model)
+            except PricingConfigurationError:
+                continue
         available.append(model)
+    from app.ai.model_sort import availability_rank
+    available.sort(key=lambda model: availability_rank(model, True))
     return available
 
 

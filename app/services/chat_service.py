@@ -198,6 +198,8 @@ async def handle_text(
         # Запас на сериализацию сообщений и многобайтовый текст; это всё равно оценка.
         est_in = sum(len(m.content.encode("utf-8")) + 16 for m in messages if isinstance(m.content, str)) + 16
     est_out = max_tokens or settings.ai_default_max_tokens
+    if isinstance(nc_rate, pricing.PolzaRate) and model.max_output:
+        est_out = min(est_out, model.max_output)
     # Резервируем максимум выходных токенов, а не половину.
     _, est_credits = pricing.charge_for_model(model, est_in, est_out, 0, nc_rate, settings)
     reserved_credits = Decimal("0")
@@ -286,7 +288,7 @@ async def handle_text(
             stream_args["on_delta"] = report_delta
         result = await _cancellable_provider_call(
             chat_method(model.slug, messages,
-                        max_tokens=max_tokens or settings.ai_default_max_tokens,
+                        max_tokens=est_out,
                         timeout=float(model.timeout_s or settings.request_timeout_s), **stream_args),
             cancel_event, total_timeout,
         )

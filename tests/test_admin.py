@@ -148,3 +148,29 @@ async def test_provider_invalid_callback_is_answered(monkeypatch):
     callback = SimpleNamespace(data='a:api:not-a-number', answer=AsyncMock())
     await providers_admin.cb_api(callback, None, None, None, None)
     callback.answer.assert_awaited_once_with('Неверное действие подключения', show_alert=True)
+
+
+async def test_provider_model_list_paginates_and_escapes(session, user_factory, settings):
+    from unittest.mock import AsyncMock
+    from sqlalchemy import select
+    from app.admin import providers as providers_admin
+    from app.database.models import AIModel, Provider
+    owner = await user_factory(user_id=settings.owner_id)
+    provider = (await session.execute(select(Provider).where(Provider.name == 'polza'))).scalar_one()
+    for i in range(8):
+        session.add(AIModel(provider_id=provider.id, slug=f'test/model-{i}', display_name=f'<Модель {i}>',
+                            category='text', capabilities='text', price_in=0, price_out=0, enabled=True))
+    await session.commit()
+    class FakeMessage:
+        def __init__(self): self.edits = []
+        async def edit_text(self, text, **kwargs): self.edits.append((text, kwargs))
+    message = FakeMessage()
+    callback = SimpleNamespace(data=f'a:api:{provider.id}:models', message=message, answer=AsyncMock())
+    await providers_admin.cb_api(callback, session, owner, settings, SimpleNamespace())
+    text, kwargs = message.edits[-1]
+    assert '1/2' in text and '&lt;Модель' in text
+    nav = [button.callback_data for row in kwargs['reply_markup'].inline_keyboard for button in row]
+    assert f'a:api:{provider.id}:models_1' in nav
+    callback.data = f'a:api:{provider.id}:models_1'
+    await providers_admin.cb_api(callback, session, owner, settings, SimpleNamespace())
+    assert '2/2' in message.edits[-1][0]

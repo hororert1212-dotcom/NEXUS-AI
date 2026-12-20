@@ -156,17 +156,17 @@ async def _dispatch(
         await callback.message.answer("Отправьте ключ Polza только в этом личном чате. Бот попробует удалить сообщение. Ключ хранится в базе бота без шифрования — защитите базу и её резервные копии. /cancel — отмена.")
         return
     if action == "polza_sync" and provider.name == "polza":
-        from app.ai.polza_catalog import CatalogError, fetch_catalog, sync_recommended
+        from app.ai.polza_catalog import CatalogError, fetch_catalog, sync_catalog, sync_summary
         await callback.answer("Обновляю каталог…")
         try:
             catalog = await fetch_catalog(registry.resolve_key(provider, settings) or "")
-            added, updated, skipped = await sync_recommended(session, provider, catalog, user.telegram_id)
+            added, updated, skipped = await sync_catalog(session, provider, catalog, user.telegram_id)
             await session.commit()
         except CatalogError:
             await callback.message.answer("Не удалось обновить каталог Polza. Проверьте ключ и соединение; запросы Polza без актуальной цены блокируются.")
             return
-        skipped_text = ", ".join(skipped) or "нет"
-        await callback.message.answer(f"Каталог обновлён: добавлено {len(added)}, обновлено {len(updated)}. Пропущены: {skipped_text}. Причины: модель отсутствует, тариф небезопасен или ID занят другим провайдером.")
+        await callback.message.answer("Каталог Polza обновлён. " + sync_summary(added, updated, skipped)
+                                      + "\nМодели с неподдерживаемой тарификацией не добавляются.")
         return
 
     if action == "toggle":
@@ -207,8 +207,9 @@ async def _dispatch(
         await _show_card(callback, session, user, settings, provider)
         return
 
-    if action == "models":
-        await _show_provider_models(callback, session, provider)
+    if action == "models" or (action and action.startswith("models_") and action[7:].isdigit()):
+        page = int(action[7:]) if action != "models" else 0
+        await _show_provider_models(callback, session, provider, settings, page)
         return
 
     if action == "del":
@@ -284,48 +285,47 @@ async def _show_card(
 
 
 async def _show_provider_models(
-    callback: CallbackQuery, session: "AsyncSession", provider: Provider
+    callback: CallbackQuery, session: "AsyncSession", provider: Provider,
+    settings: Settings, page: int = 0,
 ) -> None:
+    from html import escape
     from sqlalchemy import select
+    from app.ai.model_sort import availability_rank, verified_working
+    from app.ai.pricing import is_polza, model_credit_rate, PricingConfigurationError
 
-    models = list(
-        (
-            await session.execute(
-                select(AIModel)
-                .where(AIModel.provider_id == provider.id)
-                .order_by(AIModel.priority)
-            )
-        ).scalars()
-    )
-    lines = [f"🤖 Модели {provider.display_name}:\n"]
-    for m in models:
-        mark = "🟢" if m.enabled else "⏸"
-        lines.append(
-            f"{mark} <code>{m.slug}</code> — {m.display_name} "
-            f"({m.status}, free={m.is_free})"
-        )
-    if not models:
+    models = list((await session.execute(
+        select(AIModel).where(AIModel.provider_id == provider.id).order_by(AIModel.priority, AIModel.id)
+    )).scalars())
+    ranked = []
+    for model in models:
+        usable = registry.model_usable(model, provider, settings)
+        if usable and is_polza(provider):
+            try:
+                await model_credit_rate(session, model)
+            except PricingConfigurationError:
+                usable = False
+        if model.status == "quota":
+            usable = False
+        ranked.append((model, usable))
+    ranked.sort(key=lambda item: availability_rank(item[0], item[1]))
+    pages = page_total(len(ranked), PAGE_SIZE)
+    page = max(0, min(page, pages - 1))
+    lines = [f"🤖 Модели {escape(provider.display_name)} · {page + 1}/{pages}:",
+             "🟢 проверена · ✅ настроена, но не проверена · ⚪ недоступна\n"]
+    for model, usable in ranked[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
+        mark = ("🟢" if verified_working(model) else "✅") if usable else "⚪"
+        lines.append(f"{mark} <code>{escape(model.slug)}</code> — {escape(model.display_name)}")
+    if not ranked:
         lines.append("Моделей нет. Добавьте через «➕ Добавить модель».")
-    await admin_edit(
-        callback,
-        "\n".join(lines),
-        InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text="➕ Добавить модель",
-                        callback_data="a:m_add",
-                    )
-                ],
-                [
-                    InlineKeyboardButton(
-                        text="⬅️ К подключению",
-                        callback_data=f"a:api:{provider.id}",
-                    )
-                ],
-            ]
-        ),
-    )
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton(text="⬅️", callback_data=f"a:api:{provider.id}:models_{page - 1}"))
+    if page + 1 < pages:
+        nav.append(InlineKeyboardButton(text="➡️", callback_data=f"a:api:{provider.id}:models_{page + 1}"))
+    rows = [nav] if nav else []
+    rows.extend([[InlineKeyboardButton(text="➕ Добавить модель", callback_data="a:m_add")],
+                 [InlineKeyboardButton(text="⬅️ К подключению", callback_data=f"a:api:{provider.id}")]])
+    await admin_edit(callback, "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @router.message(AdminStates.polza_key, F.text)
@@ -352,7 +352,7 @@ async def on_polza_key(message: Message, state: FSMContext, session: "AsyncSessi
         await state.clear()
         await message.answer("Подключение не найдено.")
         return
-    from app.ai.polza_catalog import CatalogError, fetch_catalog, sync_recommended, verify_key
+    from app.ai.polza_catalog import CatalogError, fetch_catalog, sync_catalog, sync_summary, verify_key
     try:
         await verify_key(key)
         catalog = await fetch_catalog(key)
@@ -365,13 +365,13 @@ async def on_polza_key(message: Message, state: FSMContext, session: "AsyncSessi
     provider.api_key_env = None
     provider.enabled = True
     provider.status = "unconfigured"
-    added, updated, skipped = await sync_recommended(session, provider, catalog, user.telegram_id)
+    added, updated, skipped = await sync_catalog(session, provider, catalog, user.telegram_id)
     await log_action(session, user, settings, "polza_connect", "provider", str(provider.id), "каталог обновлён")
     await session.commit()
     await state.clear()
     registry.clear_adapters()
-    skipped_text = ", ".join(skipped) or "нет"
-    await message.answer(f"✅ Ключ проверен, Polza включена. Добавлено: {len(added)}, обновлено: {len(updated)}. Пропущены: {skipped_text}. Причины: модель отсутствует, тариф небезопасен или ID занят. Цены проверяются перед каждым запросом.")
+    await message.answer("✅ Ключ проверен, Polza включена. " + sync_summary(added, updated, skipped)
+                         + "\nЦены проверяются перед каждым запросом.")
 
 
 # ------------------------------------------------------------- FSM: подключение
@@ -681,17 +681,33 @@ async def cb_models_list(
     models = list(
         (await session.execute(select(AIModel).order_by(AIModel.priority, AIModel.display_name))).scalars()
     )
-    from app.ai.model_sort import SORT_LABELS, sort_entries
+    from app.ai.model_sort import SORT_LABELS, sort_entries, availability_rank, verified_working
+    from app.ai.pricing import is_polza, model_credit_rate, PricingConfigurationError
     order = parts[3] if len(parts) > 3 and parts[3] in SORT_LABELS else "default"
-    models = [row[0] for row in await sort_entries(session, [(model,) for model in models], settings, order)]
+    ordered = await sort_entries(session, [(model,) for model in models], settings, order)
+    ranked = []
+    for (model,) in ordered:
+        provider = await session.get(Provider, model.provider_id)
+        usable = bool(provider and registry.model_usable(model, provider, settings))
+        if usable and is_polza(provider):
+            try:
+                await model_credit_rate(session, model)
+            except PricingConfigurationError:
+                usable = False
+        if model.status == "quota":
+            usable = False
+        ranked.append((model, usable))
+    ranked.sort(key=lambda entry: availability_rank(entry[0], entry[1]))
+    models = [model for model, _ in ranked]
+    marks = {model.id: ("ok" if usable and verified_working(model) else "unconfigured" if not usable else "configured") for model, usable in ranked}
     total = len(models)
     total_pages = page_total(total, PAGE_SIZE)
     page = max(0, min(page, total_pages - 1))
     chunk = models[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
-    rows = [(m.id, m.display_name, m.status) for m in chunk]
+    rows = [(m.id, m.display_name, marks[m.id]) for m in chunk]
     text = (
         "🤖 <b>Управление нейросетями</b>\n\n"
-        "🟢 работает · 🔴 недоступна · 🟠 квота · ⚪ не настроена\n"
+        "🟢 проверена · ✅ настроена, но не проверена · ⚪ недоступна\n"
         f"Всего: {total} · Страница {page + 1}/{total_pages}\n"
         f"Сортировка: {SORT_LABELS[order]}. Мощность: достоверный рейтинг отсутствует."
     )

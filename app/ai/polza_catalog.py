@@ -62,7 +62,7 @@ def parse_model(item):
     if not isinstance(item, dict) or item.get('type') != 'chat':
         raise CatalogError('Не текстовая модель')
     slug = item.get('id')
-    if not isinstance(slug, str) or not re.fullmatch(r"[A-Za-z0-9._/-]+", slug) or len(slug.encode()) > 56:
+    if not isinstance(slug, str) or not re.fullmatch(r"[A-Za-z0-9._/:-]+", slug) or len(slug) > 120:
         raise CatalogError('Некорректный идентификатор')
     architecture = item.get('architecture')
     if not isinstance(architecture, dict) or 'text' not in (architecture.get('input_modalities') or []) or 'text' not in (architecture.get('output_modalities') or []):
@@ -140,18 +140,26 @@ async def fetch_catalog(key: str) -> dict:
         raise CatalogError('Не удалось получить каталог Polza. Проверьте ключ и соединение.') from None
 
 
-async def sync_recommended(session, provider, catalog, updated_by):
-    """Не перезаписываем чужие модели или настройки уже существующих моделей."""
-    added, updated, skipped = [], [], []
-    for slug in RECOMMENDED:
-        try:
-            item = parse_model(catalog.get(slug))
-        except CatalogError:
-            skipped.append(slug)
+async def sync_catalog(session, provider, catalog, updated_by):
+    """Добавляем текстовые модели без неподдерживаемой тарификации.
+
+    Идентификатор глобально уникален в текущей БД: чужую запись не меняем.
+    Ручные настройки уже добавленных моделей не трогаем.
+    """
+    added, updated, skipped = [], [], {}
+    existing_models = {m.slug: m for m in (await session.execute(select(AIModel))).scalars()}
+    for slug, raw in sorted(catalog.items()):
+        if slug.lower() == 'openai/gpt-6.3-astra':
+            skipped[slug] = 'доступность модели не подтверждена'
             continue
-        existing = (await session.execute(select(AIModel).where(AIModel.slug == slug))).scalar_one_or_none()
+        try:
+            item = parse_model(raw)
+        except CatalogError as exc:
+            skipped[slug] = str(exc)
+            continue
+        existing = existing_models.get(slug)
         if existing is not None and existing.provider_id != provider.id:
-            skipped.append(slug)
+            skipped[slug] = 'ID уже занят другим провайдером'
             continue
         if existing is None:
             existing = AIModel(provider_id=provider.id, slug=slug, display_name=item.name, description='Текстовая модель Polza', category='text', capabilities='text', is_free=False, allowed_plans='trial,premium,pro', context_length=item.context, max_output=item.max_output, price_in=0, price_out=0, enabled=True, status='unconfigured', priority=100, is_default=False)
@@ -162,4 +170,21 @@ async def sync_recommended(session, provider, catalog, updated_by):
             updated.append(slug)
         await set_value(session, f'polza_rub_in:{existing.id}', str(item.rate.input_rub_per_million), updated_by=updated_by)
         await set_value(session, f'polza_rub_out:{existing.id}', str(item.rate.output_rub_per_million), updated_by=updated_by)
+    for slug in RECOMMENDED:
+        if slug not in catalog:
+            skipped[slug] = 'нет в каталоге Polza'
     return added, updated, skipped
+
+
+def sync_summary(added, updated, skipped):
+    """Ограниченная сводка помещается в сообщение Telegram даже для большого каталога."""
+    from collections import Counter
+    from html import escape
+    reasons = Counter(skipped.values())
+    summary = f"Добавлено: {len(added)}, обновлено: {len(updated)}, пропущено: {len(skipped)}."
+    if reasons:
+        summary += "\nПричины: " + "; ".join(f"{escape(reason)} — {count}" for reason, count in sorted(reasons.items())) + "."
+    for slug in RECOMMENDED:
+        if slug in skipped:
+            summary += f"\n• {escape(slug)}: {escape(skipped[slug])}."
+    return summary

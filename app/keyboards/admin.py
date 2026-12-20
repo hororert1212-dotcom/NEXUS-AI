@@ -201,7 +201,7 @@ def models_admin_kb(
     """models: (id, display, status)."""
     b = InlineKeyboardBuilder()
     for mid, display, status in models:
-        mark = {"ok": "🟢", "down": "🔴", "quota": "🟠", "unconfigured": "⚪"}.get(status, "⚪")
+        mark = {"ok": "🟢", "configured": "✅", "down": "🔴", "quota": "🟠", "unconfigured": "⚪"}.get(status, "⚪")
         b.button(text=f"{mark} {display}", callback_data=f"a:m:{mid}")
     nav = []
     if page > 0:

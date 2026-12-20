@@ -30,3 +30,16 @@ async def sort_entries(session, entries, settings, order):
         enriched.append((value is None, value or 0, model.display_name.casefold(), model.slug, entry))
     enriched.sort(key=lambda x: x[:4])
     return [row[-1] for row in enriched]
+
+
+def verified_working(model):
+    """Успешный ответ или проверка не равны гарантии будущего ответа."""
+    if model.status in ('down', 'quota'):
+        return False
+    return model.status == 'ok' or (model.last_used_at is not None and not model.last_error)
+
+
+def availability_rank(model, usable):
+    if not usable or model.status in ('down', 'quota'):
+        return 2
+    return 0 if verified_working(model) else 1

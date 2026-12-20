@@ -42,12 +42,12 @@ async def test_sync_does_not_hijack_another_provider_or_reset_admin_settings(ses
     slug1, slug2 = catalog.RECOMMENDED[:2]
     session.add(AIModel(provider_id=other.id, slug=slug1, display_name='Существующая', category='text', capabilities='text', price_in=1, price_out=1))
     await session.flush()
-    added, updated, skipped = await catalog.sync_recommended(session, polza, {slug1: record(slug1), slug2: record(slug2)}, 42)
+    added, updated, skipped = await catalog.sync_catalog(session, polza, {slug1: record(slug1), slug2: record(slug2)}, 42)
     assert added == [slug2] and slug1 in skipped and not updated
     model = (await session.execute(select(AIModel).where(AIModel.slug == slug2))).scalar_one()
     model.enabled = False
     await session.flush()
-    added, updated, skipped = await catalog.sync_recommended(session, polza, {slug2: record(slug2, prompt_per_million='9')}, 42)
+    added, updated, skipped = await catalog.sync_catalog(session, polza, {slug2: record(slug2, prompt_per_million='9')}, 42)
     assert updated == [slug2] and not model.enabled
     assert (await session.get(Provider, other.id)).id == other.id
 
@@ -115,7 +115,7 @@ async def test_real_flow_uses_fresh_catalog_price_and_charges_usage(
     slug = catalog.RECOMMENDED[0]
     model = AIModel(provider_id=provider.id, slug=slug, display_name='Polza test',
                     category='text', capabilities='text', is_free=False,
-                    allowed_plans='trial,premium,pro', price_in=0, price_out=0, enabled=True)
+                    allowed_plans='trial,premium,pro', price_in=0, price_out=0, enabled=True, max_output=512)
     session.add(model)
     await session.flush()
     await set_value(session, f'polza_rub_in:{model.id}', '1')
@@ -123,11 +123,14 @@ async def test_real_flow_uses_fresh_catalog_price_and_charges_usage(
     user = await user_factory(user_id=145678, plan='premium', credits='1000')
     await session.commit()
     fake = fake_provider_factory(reply='Ответ')
+    fake.chat = AsyncMock(wraps=fake.chat)
     monkeypatch.setattr(catalog, 'fetch_catalog', AsyncMock(return_value={slug: record(slug)}))
 
     outcome = await chat_service.handle_text(session, user, settings, 'Привет', preferred_slug=slug, require_preferred=True)
     assert outcome.ok
     assert fake.calls[0][0] == slug
+    assert fake.chat.await_args.kwargs['max_tokens'] == 512
+    assert model.status == 'ok'
     await session.refresh(user)
     # 100 входных и 50 выходных токенов: (0.001 ₽) × 3000 / (1.66 × 0.8).
     assert user.credits == Decimal('997.740')
@@ -150,3 +153,81 @@ async def test_balance_endpoint_requires_amount(monkeypatch):
     body.clear()
     body['amount'] = '1250.50'
     await catalog.verify_key('fake-key')
+
+
+@pytest.mark.asyncio
+async def test_sync_imports_all_supported_and_explains_skipped(session):
+    provider = (await session.execute(select(Provider).where(Provider.name == 'polza'))).scalar_one()
+    new_slug = 'example/' + 'model-' * 12
+    bad_slug = 'example/expensive-reasoning'
+    nonchat = record('example/image')
+    nonchat['type'] = 'image'
+    data = {new_slug: record(new_slug), bad_slug: record(bad_slug, internal_reasoning_per_million='50'), 'example/image': nonchat}
+    added, updated, skipped = await catalog.sync_catalog(session, provider, data, 42)
+    assert added == [new_slug]
+    assert skipped[bad_slug] == 'Дополнительная или условная тарификация'
+    assert skipped['example/image'] == 'Не текстовая модель'
+    assert skipped[catalog.RECOMMENDED[2]] == 'нет в каталоге Polza'
+    summary = catalog.sync_summary(added, updated, skipped)
+    assert 'Добавлено: 1' in summary and 'Дополнительная или условная тарификация' in summary
+    assert (await session.execute(select(AIModel).where(AIModel.slug == new_slug))).scalar_one().provider_id == provider.id
+
+
+def test_model_button_uses_short_id_even_for_long_slug():
+    from app.keyboards.user import models_list_kb
+    kb = models_list_kb([(123, 'Очень длинное название', True, True, False)], 0, 1)
+    assert kb.inline_keyboard[0][0].callback_data == 'c:pickid:123'
+
+
+def test_rank_verified_before_unchecked_and_unavailable():
+    from app.ai.model_sort import availability_rank
+    checked = SimpleNamespace(status='ok', last_used_at=None, last_error=None)
+    unchecked = SimpleNamespace(status='unconfigured', last_used_at=None, last_error=None)
+    failed = SimpleNamespace(status='down', last_used_at=None, last_error='auth')
+    assert availability_rank(checked, True) < availability_rank(unchecked, True) < availability_rank(failed, False)
+
+
+@pytest.mark.asyncio
+async def test_choosing_long_slug_by_id_preserves_full_model_id(session, user_factory, settings, monkeypatch):
+    from app.handlers import chat
+    from unittest.mock import AsyncMock
+    provider = (await session.execute(select(Provider).where(Provider.name == 'openai'))).scalar_one()
+    model = AIModel(provider_id=provider.id, slug='example/' + 'long-model-' * 8, display_name='Длинная модель',
+                    category='text', capabilities='text', is_free=False, allowed_plans='trial,premium,pro',
+                    price_in=1, price_out=1, enabled=True, status='unconfigured')
+    session.add(model)
+    user = await user_factory(user_id=90132, plan='premium', credits='1000')
+    await session.commit()
+    callback = SimpleNamespace(data=f'c:pickid:{model.id}', answer=AsyncMock())
+    monkeypatch.setattr(chat, '_show_chat', AsyncMock())
+    await chat.cb_pick_model(callback, session, user, settings)
+    from app.ai.history import get_or_create_active
+    dialog = await get_or_create_active(session, user)
+    assert dialog.model_slug == model.slug
+    chat._show_chat.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_user_list_prioritizes_working_then_available_preserving_sort(monkeypatch):
+    from app.handlers import chat
+    from app.services import limits
+    provider = SimpleNamespace(name='other', base_url='https://example.test')
+    def model(mid, name, status):
+        return SimpleNamespace(id=mid, display_name=name, slug=name, status=status, last_used_at=None,
+                               last_error=None, price_in=Decimal('1'), price_out=Decimal('2'))
+    entries = [(model(1, 'А неизвестна', 'unconfigured'), provider, True, True),
+               (model(2, 'Я работает', 'ok'), provider, True, True),
+               (model(3, 'Б отключена', 'down'), provider, False, True),
+               (model(4, 'В доступна', 'unconfigured'), provider, True, True)]
+    monkeypatch.setattr(chat.ai_router, 'list_for_user', AsyncMock(return_value=entries))
+    monkeypatch.setattr(limits, 'effective_plan', lambda *args: SimpleNamespace(value='premium'))
+    monkeypatch.setattr('app.ai.pricing.model_credit_rate', AsyncMock(return_value=Decimal('1')))
+    seen = []
+    def keyboard(rows, *args):
+        seen.extend(rows)
+        return None
+    monkeypatch.setattr(chat, 'models_list_kb', keyboard)
+    event = SimpleNamespace(answer=AsyncMock())
+    await chat._show_models(event, None, None, SimpleNamespace(), 0, 'name')
+    assert [row[0] for row in seen] == [2, 1, 4, 3]
+    assert seen[0][4] is True and seen[1][4] is False

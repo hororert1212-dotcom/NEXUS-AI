@@ -56,6 +56,8 @@ async def record_success(
     )
     if model is not None:
         model.requests_total += 1
+        model.status = "ok"
+        model.last_error = None
         _update_model_avg(model, latency_ms)
         model.last_used_at = datetime.utcnow()
     if user is not None:
