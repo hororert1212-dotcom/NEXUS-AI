@@ -17,8 +17,9 @@ def dashboard_kb() -> InlineKeyboardMarkup:
     b.button(text="🔑 API и модели", callback_data="a:tech")
     b.button(text="📢 Рассылки и поддержка", callback_data="a:comm")
     b.button(text="⚙️ Настройки системы", callback_data="a:settings")
+    b.button(text="🩺 Проверить системы и обновить реестры", callback_data="a:system_check")
     b.button(text="👤 Пользовательский режим", callback_data="a:exit")
-    b.adjust(1, 1, 1, 1, 1, 1, 1)
+    b.adjust(1)
     return b.as_markup()
 
 

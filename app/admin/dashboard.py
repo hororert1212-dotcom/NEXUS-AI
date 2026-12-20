@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
@@ -20,6 +21,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 logger = logging.getLogger(__name__)
 router = Router(name="admin_dashboard")
+_system_check_lock = asyncio.Lock()
 
 
 async def dashboard_text(
@@ -112,6 +114,37 @@ async def cb_dashboard(
         return
     text = await dashboard_text(session, settings)
     await admin_edit(callback, text, dashboard_kb())
+
+
+@router.callback_query(F.data == "a:system_check")
+async def cb_system_check(callback: CallbackQuery, session: "AsyncSession", user: User, settings: Settings) -> None:
+    # Действие обновляет реестр и требует тех же прав, что и управление ключами.
+    if await ensure_admin(callback, user, settings, Permission.MANAGE_KEYS) is None:
+        return
+    if _system_check_lock.locked():
+        await callback.answer("Проверка уже выполняется. Дождитесь результата.", show_alert=True)
+        return
+    async with _system_check_lock:
+        await callback.answer("Проверка запущена")
+        progress = await callback.message.answer("⏳ Проверяю систему и обновляю каталог Polza. Платные AI-запросы не отправляются.")
+        from app.services.system_check import run_check
+        try:
+            report = await run_check(session, settings, callback.bot, user.telegram_id)
+        except Exception:
+            await session.rollback()
+            # Не пишем детали ошибки: в сетевом ответе потенциально могут быть секреты.
+            logger.error("Не удалось завершить системную проверку")
+            report = "❌ Проверка не завершена. Неподтверждённые изменения отменены; проверьте журнал и подключение к базе."
+        try:
+            await log_action(session, user, settings, "system_check", "system", "", "проверка и обновление реестра")
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            report += "\n⚠️ Не удалось записать действие в аудит."
+        try:
+            await progress.edit_text(report, parse_mode="HTML")
+        except Exception:
+            await callback.message.answer(report, parse_mode="HTML")
 
 
 # ------------------------------------------------- групповые подменю панели
