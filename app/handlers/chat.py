@@ -18,7 +18,7 @@ from app.database.models import User
 from app.keyboards.user import chat_kb, dialogs_list_kb, length_kb, models_list_kb
 from app.services import chat_service
 from app.utils.text import split_message
-from app.utils.request_progress import run_with_progress
+from app.utils.request_progress import STREAM_PART_LIMIT, run_with_progress
 
 if TYPE_CHECKING:  # pragma: no cover
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -55,12 +55,12 @@ async def _send_ai_answer(
         await message.answer(outcome.user_error or "Ошибка запроса.")
         return
 
-    for part in split_message(outcome.text):
-        await message.answer(part)
+    parts = split_message(outcome.text, limit=STREAM_PART_LIMIT) if outcome.first_part_delivered else split_message(outcome.text)
+    for part in parts[1:] if outcome.first_part_delivered else parts:
+        await message.answer(part, parse_mode=None)
 
     footer = f"🤖 {outcome.model.display_name if outcome.model else '—'}"
-    if outcome.credits_spent > 0:
-        footer += f" · −{outcome.credits_spent:g} NC"
+    footer += f" · −{outcome.credits_spent:g} NC"
     if outcome.latency_ms:
         footer += f" · {outcome.latency_ms / 1000:.1f} c"
     if outcome.warnings:
@@ -436,10 +436,15 @@ async def cb_regen(
     if not outcome.ok:
         await callback.message.answer(outcome.user_error or "Ошибка.")
         return
-    for part in split_message(outcome.text):
-        await callback.message.answer(part)
-    footer = f"🤖 {outcome.model.display_name if outcome.model else '—'} · 🔁"
-    await callback.message.answer(footer, reply_markup=chat_kb("AUTO"))
+    parts = split_message(outcome.text, limit=STREAM_PART_LIMIT) if outcome.first_part_delivered else split_message(outcome.text)
+    for part in parts[1:] if outcome.first_part_delivered else parts:
+        await callback.message.answer(part, parse_mode=None)
+    footer = f"🤖 {outcome.model.display_name if outcome.model else '—'} · 🔁 · −{outcome.credits_spent:g} NC"
+    if outcome.latency_ms:
+        footer += f" · {outcome.latency_ms / 1000:.1f} c"
+    if outcome.warnings:
+        footer += "\nℹ️ " + "; ".join(outcome.warnings)
+    await callback.message.answer(footer, reply_markup=chat_kb(outcome.model.slug if outcome.model else "AUTO"))
 
 
 @router.callback_query(F.data == "c:lenmenu")

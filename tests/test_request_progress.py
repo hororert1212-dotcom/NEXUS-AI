@@ -74,7 +74,7 @@ async def test_real_chat_reports_reserved_credits(session, user_factory, setting
     assert updates[0][1] >= outcome.credits_spent
 
 
-async def test_stream_progress_shows_draft_then_clears_it(monkeypatch):
+async def test_stream_progress_turns_into_final_answer(monkeypatch):
     monkeypatch.setattr(request_progress, "INTERVAL", 0.01)
     status = SimpleNamespace(edit_text=AsyncMock())
     target = SimpleNamespace(answer=AsyncMock(return_value=status))
@@ -84,7 +84,31 @@ async def test_stream_progress_shows_draft_then_clears_it(monkeypatch):
         await asyncio.sleep(0.025)
         delta("мир!")
         return ChatOutcome(ok=True, text="Привет, мир!", credits_spent=Decimal("1"))
-    await request_progress.run_with_progress(target, operation, streaming=True)
+    outcome = await request_progress.run_with_progress(target, operation, streaming=True)
     updates = [call.args[0] for call in status.edit_text.await_args_list]
-    assert any("Черновик ответа" in update and "Привет" in update for update in updates)
-    assert "Черновик" not in updates[-1] and "Списано: 1 NC" in updates[-1]
+    assert any("формирует ответ" in update and "Привет" in update for update in updates)
+    assert updates[-1] == "Привет, мир!"
+    assert outcome.first_part_delivered
+
+
+async def test_stream_edit_failure_falls_back_to_normal_delivery():
+    status = SimpleNamespace(edit_text=AsyncMock(side_effect=RuntimeError("Telegram error")))
+    target = SimpleNamespace(answer=AsyncMock(return_value=status))
+    async def operation(reserve, delta):
+        delta("ответ")
+        return ChatOutcome(ok=True, text="ответ")
+    outcome = await request_progress.run_with_progress(target, operation, streaming=True)
+    assert not outcome.first_part_delivered
+
+
+async def test_streamed_answer_is_not_sent_twice():
+    from app.handlers.chat import _send_ai_answer
+    from app.utils.request_progress import STREAM_PART_LIMIT
+    message = SimpleNamespace(answer=AsyncMock())
+    text = "a" * (STREAM_PART_LIMIT + 20)
+    outcome = ChatOutcome(ok=True, text=text, first_part_delivered=True)
+    await _send_ai_answer(message, outcome, SimpleNamespace())
+    calls = message.answer.await_args_list
+    assert calls[0].args[0] == "a" * 20
+    assert calls[1].args[0].startswith("🤖")
+    assert len(calls) == 2

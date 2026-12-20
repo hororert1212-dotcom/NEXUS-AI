@@ -47,6 +47,7 @@ class ChatOutcome:
     tokens_in: int = 0
     tokens_out: int = 0
     warnings: list[str] = field(default_factory=list)
+    first_part_delivered: bool = False  # первая часть уже показана в сообщении прогресса
 
 
 def _format_retry(retry_at: Optional[datetime]) -> str:

@@ -6,6 +6,9 @@ import contextlib
 import logging
 import time
 from decimal import Decimal
+
+from aiogram.exceptions import TelegramBadRequest
+from app.utils.text import split_message
 from typing import Awaitable, Callable, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -15,6 +18,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 INTERVAL = 3.0  # не редактируем сообщение каждую секунду из-за ограничений Telegram
 API_TIMEOUT = 4.0
+STREAM_PART_LIMIT = 1500  # оставляем запас для эмодзи и служебного текста
 
 
 async def run_with_progress(
@@ -28,14 +32,18 @@ async def run_with_progress(
     model_name = None
     reserved = None
     preview = ""
+    preview_clipped = False
 
     def on_reserved(model: str, amount: Decimal) -> None:
         nonlocal model_name, reserved
         model_name, reserved = model, amount
 
     def on_delta(chunk: str) -> None:
-        nonlocal preview
-        preview = (preview + chunk)[-1500:]
+        nonlocal preview, preview_clipped
+        combined = preview + chunk
+        if len(combined) > STREAM_PART_LIMIT:
+            preview_clipped = True
+        preview = combined[:STREAM_PART_LIMIT]
 
     def elapsed() -> int:
         return int(time.monotonic() - started)
@@ -51,16 +59,24 @@ async def run_with_progress(
             lines.append("Расчёт резерва…")
         lines.append("Итоговый расход станет известен после ответа.")
         if preview:
-            lines.append("\nЧерновик ответа (показывается постепенно):\n" + preview)
+            lines.append("\n" + preview)
+            if preview_clipped:
+                lines.append("\nПродолжение появится после завершения ответа.")
         return "\n".join(lines)
 
-    async def safe_edit(text: str) -> None:
+    async def safe_edit(text: str) -> bool:
         if status is None:
-            return
+            return False
         try:
             await asyncio.wait_for(status.edit_text(text, parse_mode=None), API_TIMEOUT)
+            return True
+        except TelegramBadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                return True
+            logger.debug("Не удалось обновить сообщение запроса", exc_info=True)
         except Exception:  # индикатор не должен прерывать AI-запрос
-            logger.debug("Не удалось обновить индикатор запроса", exc_info=True)
+            logger.debug("Не удалось обновить сообщение запроса", exc_info=True)
+        return False
 
     async def update_loop() -> None:
         while True:
@@ -87,8 +103,13 @@ async def run_with_progress(
         with contextlib.suppress(asyncio.CancelledError):
             await updater
     if outcome.ok:
-        suffix = "\nℹ️ Расход рассчитан приблизительно." if outcome.warnings else ""
-        await safe_edit(f"✅ Запрос завершён\nВремя: {elapsed()} сек.\nСписано: {outcome.credits_spent:g} NC{suffix}")
+        if streaming and preview and outcome.text:
+            parts = split_message(outcome.text, limit=STREAM_PART_LIMIT)
+            if parts:
+                outcome.first_part_delivered = await safe_edit(parts[0])
+        if not outcome.first_part_delivered:
+            suffix = "\nℹ️ Расход рассчитан приблизительно." if outcome.warnings else ""
+            await safe_edit(f"✅ Запрос завершён\nВремя: {elapsed()} сек.\nСписано: {outcome.credits_spent:g} NC{suffix}")
     else:
         await safe_edit(f"⚠️ Запрос не выполнен\nВремя: {elapsed()} сек.\nПодробности — в следующем сообщении.")
     return outcome
