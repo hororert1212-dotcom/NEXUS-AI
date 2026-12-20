@@ -11,6 +11,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.config import Settings, get_settings
 from app.core.logging import setup_logging
@@ -45,7 +46,10 @@ async def on_startup(bot: Bot, settings: Settings, dispatcher: Dispatcher) -> No
             f"\nAI-ключи: {'настроены' if settings.is_configured else 'НЕ настроены'}"
             f"\nПлатежи: {'включены' if await payments_enabled(session) else 'выключены'}"
         )
-        await notifications.notify_owner(bot, text, session=session)
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="🏠 Открыть меню", callback_data="m:startup_menu")
+        ]])
+        await notifications.notify_owner(bot, text, session=session, reply_markup=keyboard)
 
         from app.services.settings_service import set_value
 

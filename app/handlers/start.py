@@ -146,6 +146,16 @@ async def cb_menu(
     await show_menu(callback, session, user, settings)
 
 
+@router.callback_query(F.data == "m:startup_menu")
+async def cb_startup_menu(
+    callback: CallbackQuery,
+    session: "AsyncSession",
+    user: User,
+    settings: Settings,
+) -> None:
+    await show_menu(callback, session, user, settings, edit=False)
+
+
 @router.callback_query(F.data == "m:support")
 async def cb_support(callback: CallbackQuery) -> None:
     from app.handlers.support import show_support_menu

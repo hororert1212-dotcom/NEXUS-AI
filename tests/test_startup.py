@@ -73,6 +73,7 @@ async def test_startup_receives_settings_end_to_end(monkeypatch, settings, db):
 
     async def fake_notify_owner(bot, text, **kwargs):
         notified["text"] = text
+        notified["reply_markup"] = kwargs.get("reply_markup")
         return True
 
     async def _forever():
@@ -112,3 +113,31 @@ async def test_startup_receives_settings_end_to_end(monkeypatch, settings, db):
         "on_startup не выполнился (уведомление владельцу не отправлено) — "
         "settings не доставлен в обработчик старта"
     )
+    button = notified["reply_markup"].inline_keyboard[0][0]
+    assert button.text == "🏠 Открыть меню"
+    assert button.callback_data == "m:startup_menu"
+
+
+async def test_startup_menu_opens_new_message(monkeypatch):
+    from app.handlers import start
+
+    calls = []
+
+    async def fake_show_menu(event, session, user, settings, *, edit=True):
+        calls.append((event, session, user, settings, edit))
+
+    monkeypatch.setattr(start, "show_menu", fake_show_menu)
+    await start.cb_startup_menu("callback", "session", "user", "settings")
+    assert calls == [("callback", "session", "user", "settings", False)]
+
+
+async def test_owner_notification_passes_keyboard(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.services import notifications
+
+    bot = SimpleNamespace(send_message=AsyncMock())
+    monkeypatch.setattr(notifications, "get_settings", lambda: SimpleNamespace(notify_target=42))
+    keyboard = object()
+    assert await notifications.notify_owner(bot, "тест", reply_markup=keyboard)
+    bot.send_message.assert_awaited_once_with(42, "тест", parse_mode=None, reply_markup=keyboard)

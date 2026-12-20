@@ -35,6 +35,7 @@ async def notify_owner(
     key: Optional[str] = None,
     window: Optional[timedelta] = None,
     parse_mode: Optional[str] = None,
+    reply_markup=None,
 ) -> bool:
     """Отправляет уведомление владельцу.
 
@@ -58,7 +59,10 @@ async def notify_owner(
             if await _was_sent(session, key, window):
                 return False
         try:
-            await bot.send_message(target, text, parse_mode=parse_mode)
+            kwargs = {"parse_mode": parse_mode}
+            if reply_markup is not None:
+                kwargs["reply_markup"] = reply_markup
+            await bot.send_message(target, text, **kwargs)
         except Exception:  # noqa: BLE001 - уведомление не должно ронять сервис
             logger.exception("Не удалось отправить уведомление владельцу")
             return False
