@@ -583,12 +583,6 @@ async def group_help_callback(callback: CallbackQuery) -> None:
     await _send_welcome(callback.message.chat.id, callback.bot, me.username or "")
 
 
-@router.callback_query()
-async def ignore_other_group_callbacks(callback: CallbackQuery) -> None:
-    # Личные меню и админ-действия не должны исполняться из группы.
-    await callback.answer("Откройте это меню в личном чате с ботом.", show_alert=True)
-
-
 @router.callback_query(F.data == 'g:clean_bot')
 async def group_clean_bot(callback: CallbackQuery, session, user: User, settings: Settings) -> None:
     if not await _is_admin(callback.bot, callback.message.chat.id, user.telegram_id, settings.owner_id):
@@ -608,3 +602,9 @@ async def group_clean_confirm(callback: CallbackQuery, user: User, settings: Set
     from app.services.message_controls import confirm
     await session.commit()
     await confirm(callback, user.telegram_id)
+
+
+@router.callback_query()
+async def ignore_other_group_callbacks(callback: CallbackQuery) -> None:
+    # Личные меню и админ-действия не должны исполняться из группы.
+    await callback.answer("Откройте это меню в личном чате с ботом.", show_alert=True)

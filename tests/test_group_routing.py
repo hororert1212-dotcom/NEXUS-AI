@@ -29,6 +29,8 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
                 self.messages = []
                 self.actions = []
                 self.counter = 100
+                self.deleted = []
+                self.callback_answers = []
             async def close(self):
                 pass
             async def stream_content(self, *args, **kwargs):
@@ -48,7 +50,14 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
                                    text=method.text, reply_markup=getattr(method, 'reply_markup', None))
                     self.messages.append(sent)
                     return sent
+                if action == 'deleteMessage':
+                    self.deleted.append((int(method.chat_id), method.message_id))
+                    return True
+                if action == 'getChatMember':
+                    return SimpleNamespace(status='member')
                 if action in {'answerCallbackQuery', 'sendChatAction'}:
+                    if action == 'answerCallbackQuery':
+                        self.callback_answers.append(method.text)
                     return True
                 raise RuntimeError('Unexpected Telegram action: ' + action)
 
@@ -90,6 +99,42 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
             async with create_session() as session:
                 stats = (await session.execute(select(RequestStat).where(RequestStat.kind == 'group_chat'))).scalars().all()
                 assert len(stats) == 1 and stats[0].credits > 0
+            # Проверяем команду и кнопки через реальный dispatcher, включая повторную проверку прав.
+            from app.database.models import TrackedBotMessage
+            async with create_session() as session:
+                session.add(TrackedBotMessage(chat_id=-100123, message_id=777, sent_at=datetime.utcnow()))
+                session.add(TrackedBotMessage(chat_id=-100999, message_id=778, sent_at=datetime.utcnow()))
+                await session.commit()
+            cmd_clear = Message(message_id=30, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=author, text='/clear_bot_messages@TestBot')
+            await dp.feed_update(bot, Update(update_id=30, message=cmd_clear), settings=settings)
+            confirm_menu = bot.session.messages[-1]
+            assert 'Найдено 1' in confirm_menu.text
+            confirmation = confirm_menu.reply_markup.inline_keyboard[0][0].callback_data
+            stranger = User(id=123456, is_bot=False, first_name='Stranger')
+            forbidden = CallbackQuery(id='forbidden', from_user=stranger, chat_instance='test-chat', message=confirm_menu, data=confirmation)
+            await dp.feed_update(bot, Update(update_id=31, callback_query=forbidden), settings=settings)
+            assert not bot.session.deleted
+            assert any('администратор' in (text or '') for text in bot.session.callback_answers)
+            press = CallbackQuery(id='clean-confirm', from_user=author, chat_instance='test-chat', message=confirm_menu, data=confirmation)
+            await dp.feed_update(bot, Update(update_id=32, callback_query=press), settings=settings)
+            assert bot.session.deleted == [(-100123, 777)]
+            assert any('Удалено: 1' in text for text in bot.session.sent)
+            # Повторное подтверждение не выполняет действие снова.
+            await dp.feed_update(bot, Update(update_id=33, callback_query=press), settings=settings)
+            assert bot.session.deleted == [(-100123, 777)]
+            # Кнопка очистки в меню группы также должна доходить до обработчика.
+            settings_cmd = Message(message_id=31, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=author, text='/group_settings@TestBot')
+            await dp.feed_update(bot, Update(update_id=34, message=settings_cmd), settings=settings)
+            group_menu = bot.session.messages[-1]
+            button = next(b for row in group_menu.reply_markup.inline_keyboard for b in row if b.callback_data == 'g:clean_bot')
+            press_button = CallbackQuery(id='clean-button', from_user=author, chat_instance='test-chat', message=group_menu, data=button.callback_data)
+            await dp.feed_update(bot, Update(update_id=35, callback_query=press_button), settings=settings)
+            assert 'Найдено 0' in bot.session.messages[-1].text
+            # Запасной обработчик всё ещё блокирует личные меню в группе.
+            unsafe = CallbackQuery(id='unsafe', from_user=author, chat_instance='test-chat', message=group_menu, data='u:deldata')
+            await dp.feed_update(bot, Update(update_id=36, callback_query=unsafe), settings=settings)
+            assert any('личном чате' in (text or '') for text in bot.session.callback_answers)
+
             duel = Message(message_id=3, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=author, text='/duel@TestBot')
             await dp.feed_update(bot, Update(update_id=3, message=duel), settings=settings)
             assert any('Диалог двух ИИ' in text for text in bot.session.sent)
