@@ -46,14 +46,16 @@ async def _screen(
     rate = await settings_service.get_decimal(
         session, "stars_usd_rate", settings.stars_usd_rate
     )
+    from app.services.payments import NC_PER_STAR
     text = (
         "⚙️ <b>Настройки системы</b>\n\n"
         f"💳 Платежи Stars: {'вкл' if payments else 'выкл'}\n"
         f"🎁 Пробный TRIAL (акция): {'вкл' if promo else 'выкл'}\n"
         f"💵 Бюджет: {daily} $/день · {monthly} $/мес\n"
         f"💱 Курс Stars→USD: {rate}\n"
-        f"🪙 За 1 ⭐: {await settings_service.get_str(session, 'nc_per_star', '1000')} NC\n\n"
-        "Значения сохраняются в БД и имеют приоритет над .env."
+        f"🪙 Пополнение: 1 ⭐ = {NC_PER_STAR} NC (фиксированный курс)\n"
+        f"📊 При USD_PER_CREDIT={settings.usd_per_credit} номинал 3000 NC = ${settings.usd_per_credit * NC_PER_STAR}; это не доход от Stars.\n\n"
+        "Настройки бюджета и аналитики сохраняются в БД и имеют приоритет над .env."
     )
     await admin_edit(callback, text, settings_admin_kb(payments, promo))
 
@@ -255,28 +257,15 @@ async def on_rate_value(
 
 @router.callback_query(F.data == "a:set_nc_rate")
 async def cb_nc_rate(callback: CallbackQuery, user: User, settings: Settings, state: FSMContext) -> None:
+    # Старые сообщения с этой кнопкой не должны менять фиксированный курс.
     if await ensure_admin(callback, user, settings, Permission.MANAGE_SETTINGS) is None:
         return
-    await state.set_state(AdminStates.nc_rate)
-    await callback.answer()
-    await callback.message.answer("Введите число NC за 1 ⭐ (от 1 до 1000000). Отмена: /cancel")
+    await state.clear()
+    await callback.answer("Курс фиксирован: 1 ⭐ = 3000 NC.", show_alert=True)
 
 
 @router.message(AdminStates.nc_rate, F.text)
 async def on_nc_rate(message: Message, session: "AsyncSession", user: User, settings: Settings, state: FSMContext) -> None:
-    if not has_permission(user, settings, Permission.MANAGE_SETTINGS):
-        await state.clear()
-        await message.answer("⛔ Нет прав")
-        return
-    try:
-        value = int((message.text or "").strip())
-        if not 1 <= value <= 1_000_000:
-            raise ValueError
-    except ValueError:
-        await message.answer("Введите целое число от 1 до 1000000.")
-        return
-    await settings_service.set_value(session, "nc_per_star", value, updated_by=user.telegram_id)
-    await log_action(session, user, settings, "setting_change", "settings", "nc_per_star", str(value))
-    await session.commit()
+    # Завершаем старое состояние, открытое до обновления.
     await state.clear()
-    await message.answer(f"✅ Курс: 1 ⭐ = {value} NC. Старые неоплаченные счета нужно создать заново.")
+    await message.answer("Курс фиксирован: 1 ⭐ = 3000 NC; настройки не изменены.")

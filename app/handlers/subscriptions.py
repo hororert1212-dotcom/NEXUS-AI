@@ -25,49 +25,20 @@ if TYPE_CHECKING:  # noqa: ANN001
 logger = logging.getLogger(__name__)
 router = Router(name="subscriptions")
 
-PLANS_INFO = {
-    "free": {
-        "title": "🆓 FREE",
-        "price": "0 ⭐",
-        "lines": [
-            "Бессрочный",
-            "Бесплатные нейросети",
-            "Базовые лимиты",
-            "0 премиальных AI-кредитов",
-        ],
-    },
-    "trial": {
-        "title": "🎁 TRIAL",
-        "price": "9 ⭐ (однократно)",
-        "lines": [
-            "7 дней (168 часов)",
-            "5000 AI-кредитов",
-            "Повышенные лимиты",
-            "Только для новых пользователей",
-            "Без автопродления",
-        ],
-    },
-    "premium": {
-        "title": "💎 PREMIUM",
-        "price": "99 ⭐ / 30 дней",
-        "lines": [
-            "60000 AI-кредитов",
-            "Расширенные лимиты",
-            "Доступ к платным моделям",
-            "Высокий приоритет",
-        ],
-    },
-    "pro": {
-        "title": "👑 PRO",
-        "price": "249 ⭐ / 30 дней",
-        "lines": [
-            "160000 AI-кредитов",
-            "Максимальные лимиты",
-            "Расширенный набор моделей",
-            "Максимальный приоритет",
-        ],
-    },
-}
+def plans_info(settings: Settings) -> dict:
+    """Показываем именно действующие параметры, используемые при покупке."""
+    return {
+        "free": {"title": "🆓 FREE", "price": "0 ⭐", "lines": [
+            "Бессрочный", "Базовые лимиты", "Доступ к моделям FREE; запросы расходуют NC",
+            "Новый баланс: 0 NC"]},
+        "trial": {"title": "🎁 TRIAL", "price": f"{settings.price_stars_for('trial')} ⭐ (однократно)", "lines": [
+            f"{settings.trial_duration_hours} часов", f"{settings.trial_credits} AI-кредитов",
+            "Повышенные лимиты", "Только для новых пользователей", "Без автопродления"]},
+        "premium": {"title": "💎 PREMIUM", "price": f"{settings.price_stars_for('premium')} ⭐ / {settings.premium_duration_days} дней", "lines": [
+            f"{settings.premium_credits} AI-кредитов", "Расширенные лимиты", "Доступ к платным моделям"]},
+        "pro": {"title": "👑 PRO", "price": f"{settings.price_stars_for('pro')} ⭐ / {settings.pro_duration_days} дней", "lines": [
+            f"{settings.pro_credits} AI-кредитов", "Максимальные лимиты", "Расширенный набор моделей"]},
+    }
 
 
 async def _edit(callback: CallbackQuery, text: str, markup=None) -> None:
@@ -103,8 +74,9 @@ async def show_subscriptions(
         f"TRIAL: {'использован' if user.trial_used else 'доступен'}\n\n"
         "<b>Тарифы:</b>\n"
     )
+    info_by_plan = plans_info(settings)
     for key in ("free", "trial", "premium", "pro"):
-        info = PLANS_INFO[key]
+        info = info_by_plan[key]
         text += f"\n{info['title']} — {info['price']}\n"
         for line in info["lines"]:
             text += f"  • {line}\n"
@@ -146,11 +118,11 @@ async def cb_plans(
     text = (
         "📋 <b>Сравнение тарифов</b>\n\n"
         f"🆓 FREE — 0 ⭐: базовые лимиты; AI-запросы расходуют NC\n"
-        f"🎁 TRIAL — {settings.trial_price_stars} ⭐ / 7 дней: "
+        f"🎁 TRIAL — {settings.price_stars_for('trial')} ⭐ / {settings.trial_duration_hours} ч: "
         f"{settings.trial_credits} NC, акция однократная\n"
-        f"💎 PREMIUM — {settings.premium_price_stars} ⭐ / 30 дней: "
+        f"💎 PREMIUM — {settings.price_stars_for('premium')} ⭐ / {settings.premium_duration_days} дней: "
         f"{settings.premium_credits} NC\n"
-        f"👑 PRO — {settings.pro_price_stars} ⭐ / 30 дней: "
+        f"👑 PRO — {settings.price_stars_for('pro')} ⭐ / {settings.pro_duration_days} дней: "
         f"{settings.pro_credits} NC\n\n"
         "Оплата — официальной валютой Telegram Stars (XTR)."
     )
@@ -328,10 +300,15 @@ async def cb_buy_credits(callback: CallbackQuery, session: "AsyncSession", state
     if not await settings_service.payments_enabled(session):
         await callback.answer("Платежи отключены", show_alert=True)
         return
-    rate = await settings_service.get_str(session, "nc_per_star", "1000")
+    from app.services.payments import NC_PER_STAR
+    rate = NC_PER_STAR
     await state.set_state(CreditPurchaseStates.amount)
     await callback.answer()
-    await callback.message.answer(f"🪙 Введите сумму от 1 до 10000 ⭐. Курс: 1 ⭐ = {rate} NC. Отмена: /cancel")
+    await callback.message.answer(
+        f"🪙 Пополнение: 1 ⭐ = {rate} NC.\n"
+        f"Примеры: 1 ⭐ → {rate} NC; 10 ⭐ → {10 * rate} NC; 100 ⭐ → {100 * rate} NC.\n"
+        "Введите целую сумму от 1 до 10000 ⭐. Отмена: /cancel"
+    )
 
 
 from app.states import CreditPurchaseStates
@@ -345,8 +322,7 @@ async def on_credit_amount(message: Message, session: "AsyncSession", user: User
         await message.answer("Платежи отключены.")
         return
     try:
-        rate = int(await settings_service.get_str(session, "nc_per_star", "1000"))
-        invoice = build_credit_invoice(user.telegram_id, int((message.text or "").strip()), rate)
+        invoice = build_credit_invoice(user.telegram_id, int((message.text or "").strip()))
     except (ValueError, PaymentError):
         await message.answer("Введите целую сумму от 1 до 10000 ⭐.")
         return

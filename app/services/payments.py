@@ -76,14 +76,15 @@ def build_invoice(
 
 
 # Курс задаётся владельцем приложения: NC — внутренние кредиты, не токены API.
-NC_PER_STAR = 1000
+NC_PER_STAR = 3000
 MAX_CREDIT_STARS = 10000
 
 
-def build_credit_invoice(user_id: int, stars: int, rate: int = NC_PER_STAR) -> dict:
+def build_credit_invoice(user_id: int, stars: int) -> dict:
     from aiogram.types import LabeledPrice
-    if not 1 <= stars <= MAX_CREDIT_STARS or not 1 <= rate <= 1_000_000:
+    if not 1 <= stars <= MAX_CREDIT_STARS or user_id <= 0:
         raise PaymentError("Сумма должна быть от 1 до 10000 Stars")
+    rate = NC_PER_STAR
     return {
         "title": "Пополнение AI-кредитов NEXUS",
         "description": f"{stars * rate} NC для AI-запросов",
@@ -137,8 +138,7 @@ async def validate_precheckout(
 
     if pre_checkout_query.invoice_payload.startswith("nc:"):
         owner_id, stars, rate = parse_credit_payload(pre_checkout_query.invoice_payload)
-        current = int(await settings_service.get_str(session, "nc_per_star", str(NC_PER_STAR)))
-        if rate != current:
+        if rate != NC_PER_STAR:
             raise PaymentError("Курс изменился; создайте новый счёт")
         if owner_id != user.telegram_id or pre_checkout_query.total_amount != stars:
             raise PaymentError("Данные счёта не совпадают")

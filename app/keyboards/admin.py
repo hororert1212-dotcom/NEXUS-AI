@@ -295,7 +295,6 @@ def settings_admin_kb(
     )
     b.button(text="💵 Бюджеты", callback_data="a:set_budgets")
     b.button(text="💱 Курс Stars→USD", callback_data="a:set_rate")
-    b.button(text="🪙 Курс NC за Star", callback_data="a:set_nc_rate")
     b.button(text="👁 Предпросмотр тарифа", callback_data="a:preview")
     b.button(text="🛡 Безопасность", callback_data="a:security")
     b.button(text="⬅️ К панели", callback_data="a:dash")
