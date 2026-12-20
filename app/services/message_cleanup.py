@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 import logging
 import re
 from datetime import datetime, timedelta, timezone
@@ -18,6 +20,19 @@ logger = logging.getLogger(__name__)
 SETTING = 'bot_message_delete_seconds'
 CHAT_SETTING = 'bot_message_delete_chat:'
 MAX_SECONDS = 47 * 3600
+_notice_min_seconds = ContextVar('cleanup_notice_min_seconds', default=0)
+
+
+@contextmanager
+def visible_notice(seconds: int = 30):
+    """Не удаляем подтверждение настройки раньше, чем пользователь успеет его прочитать."""
+    token = _notice_min_seconds.set(seconds)
+    try:
+        yield
+    finally:
+        _notice_min_seconds.reset(token)
+
+
 METHODS = {'sendMessage', 'sendPhoto', 'sendDocument', 'sendVideo', 'sendAudio',
            'sendVoice', 'sendAnimation', 'sendVideoNote', 'sendSticker', 'sendMediaGroup'}
 
@@ -117,7 +132,8 @@ class MessageCleanup:
             sent = message.date.astimezone(timezone.utc).replace(tzinfo=None) if message.date.tzinfo else message.date
             chat_id = message.chat.id
             seconds = self.chat_intervals.get(chat_id, self.interval)
-            due = sent + timedelta(seconds=seconds) if seconds else None
+            delay = max(seconds, _notice_min_seconds.get()) if seconds else 0
+            due = sent + timedelta(seconds=delay) if delay else None
             entry = (self.generation, self.chat_generations.get(chat_id, 0), chat_id, message.message_id, sent, due, chat_id in self.chat_intervals)
             try:
                 self.queue.put_nowait(entry)

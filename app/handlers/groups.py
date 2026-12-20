@@ -54,6 +54,7 @@ def _settings_keyboard(config: GroupSettings, owner: bool) -> InlineKeyboardMark
     rows = [
         [InlineKeyboardButton(text=f"Оплата: {payer}" + ("" if owner else " 🔒"), callback_data="g:payer")],
         [InlineKeyboardButton(text="🤖 Модель группы", callback_data="g:models:0")],
+        [InlineKeyboardButton(text="🧹 Автоудаление в группе", callback_data="g:autodelete")],
         [InlineKeyboardButton(text="🗑 Удалить сообщения бота", callback_data="g:clean_bot")],
         [InlineKeyboardButton(text="⏹ Остановить все AI-запросы группы", callback_data="g:stop_all:confirm")],
         [InlineKeyboardButton(text="❔ Помощь", callback_data="g:help")],
@@ -79,7 +80,7 @@ async def _show_settings(message: Message, session, settings: Settings, user_id:
         "💬 Отвечаю только на /ai или ответ на моё сообщение; обычные сообщения и @упоминания игнорирую.\n\n"
         "Групповая история каждого участника отделена от личных диалогов. "
         "Переключать оплату может только владелец бота. Если платит владелец, только он меняет модель группы и запускает диалог двух ИИ.\n\n"
-        "Изменить автоудаление только в этой группе: /autodelete 5 мин (или 0 — выключить).\n"
+        "Автоудаление: кнопка ниже или /autodelete@имя_бота 5 мин (0 — выключить).\n"
         "При оплате автором его личная модель для групп имеет приоритет над моделью группы. "
         "Личные настройки: откройте меня в личном чате → ⚙️ Настройки → 👥 В группах. "
         "Команда /ai и ответы боту работают при включённом Privacy Mode.",
@@ -159,7 +160,7 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
             if not await _is_admin(message.bot, message.chat.id, user.telegram_id, settings.owner_id):
                 await message.answer("⛔ Менять автоудаление может администратор группы или владелец бота.")
                 return
-            from app.services.message_cleanup import CHAT_SETTING, manager, parse_interval
+            from app.services.message_cleanup import CHAT_SETTING, manager, parse_interval, visible_notice
             from app.services.settings_service import set_value
             value = text.split(maxsplit=1)[1] if len(text.split(maxsplit=1)) > 1 else ""
             try:
@@ -174,7 +175,8 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
             except Exception:
                 await message.answer("⚠️ Настройка сохранена, но не применена. Перезапустите бота.")
                 return
-            await message.answer(f"✅ Автоудаление в этой группе: {seconds} сек." if seconds else "✅ Автоудаление в этой группе выключено; ожидающие удаления этой группы отменены.")
+            with visible_notice():
+                await message.answer(f"✅ Автоудаление в этой группе: {seconds} сек. Таймер удалит подтверждение не раньше чем через 30 секунд." if seconds else "✅ Автоудаление в этой группе выключено; ожидающие удаления этой группы отменены.")
             return
         if name.lower() == "clear_bot_messages":
             if not await _is_admin(message.bot, message.chat.id, user.telegram_id, settings.owner_id):
@@ -542,7 +544,7 @@ async def _send_welcome(chat_id: int, bot, username: str) -> None:
         "👋 Я NEXUS AI. Чтобы пользоваться мной в группе:\n"
         "1. Откройте бота в личном чате и нажмите /start — баланс привязан к вашему Telegram ID.\n"
         "2. Напишите /ai вопрос или ответьте на моё сообщение — я учту его текст. Обычные сообщения и @упоминания не запускают ИИ.\n"
-        "3. Администратор группы может открыть /group_settings и выбрать модель.\n"
+        "3. Администратор группы может открыть /group_settings, выбрать модель и настроить автоудаление.\n"
         "4. /duel — ограниченный диалог двух моделей с подтверждением расходов.\n"
         "5. /clear_my_group — очистить свою память в этой группе; администратору: /clear_group_all и /ai_stop_all.\n\n"
         "По умолчанию NC списываются с автора запроса. Ответ виден всем в группе; "
@@ -602,6 +604,56 @@ async def group_clean_confirm(callback: CallbackQuery, user: User, settings: Set
     from app.services.message_controls import confirm
     await session.commit()
     await confirm(callback, user.telegram_id)
+
+
+@router.callback_query(F.data == "g:autodelete")
+async def group_autodelete_menu(callback: CallbackQuery, user: User, settings: Settings) -> None:
+    chat_id = callback.message.chat.id
+    if not await _is_admin(callback.bot, chat_id, user.telegram_id, settings.owner_id):
+        await callback.answer("Только администратор группы или владелец бота.", show_alert=True)
+        return
+    from app.services.message_cleanup import manager, visible_notice
+    interval = manager.chat_intervals.get(chat_id, manager.interval)
+    rows = [[InlineKeyboardButton(text="30 секунд", callback_data="g:autodel:30"),
+             InlineKeyboardButton(text="5 минут", callback_data="g:autodel:300")],
+            [InlineKeyboardButton(text="1 час", callback_data="g:autodel:3600"),
+             InlineKeyboardButton(text="Выключить", callback_data="g:autodel:0")]]
+    me = await callback.bot.me()
+    bot_suffix = f"@{me.username}" if me.username else ""
+    await callback.answer()
+    with visible_notice():
+        await callback.message.answer(
+            f"🧹 Автоудаление сообщений бота в этой группе: {interval} сек (0 — выключено).\n"
+            f"Выберите срок или укажите свой командой /autodelete{bot_suffix} 5 мин. "
+            "Сообщения участников и сохранённая история не удаляются.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode=None)
+
+
+@router.callback_query(F.data.startswith("g:autodel:"))
+async def group_autodelete_select(callback: CallbackQuery, session, user: User, settings: Settings) -> None:
+    chat_id = callback.message.chat.id
+    if not await _is_admin(callback.bot, chat_id, user.telegram_id, settings.owner_id):
+        await callback.answer("Только администратор группы или владелец бота.", show_alert=True)
+        return
+    value = callback.data.rsplit(":", 1)[-1]
+    if value not in {"0", "30", "300", "3600"}:
+        await callback.answer("Недопустимый срок.", show_alert=True)
+        return
+    from app.services.message_cleanup import CHAT_SETTING, manager, visible_notice
+    from app.services.settings_service import set_value
+    seconds = int(value)
+    await set_value(session, CHAT_SETTING + str(chat_id), seconds, user.telegram_id)
+    await session.commit()
+    try:
+        await manager.configure_chat(chat_id, seconds)
+    except Exception:
+        await callback.answer("Срок сохранён, но не применён. Перезапустите бота.", show_alert=True)
+        return
+    await callback.answer("Сохранено")
+    with visible_notice():
+        await callback.message.answer(
+            f"✅ Автоудаление в этой группе: {seconds} сек. Таймер удалит подтверждение не раньше чем через 30 секунд."
+            if seconds else "✅ Автоудаление в этой группе выключено; ожидающие удаления этой группы отменены.", parse_mode=None)
 
 
 @router.callback_query()

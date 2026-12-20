@@ -157,7 +157,7 @@ async def personal_autodelete(callback: CallbackQuery, user: User, state) -> Non
 async def personal_autodelete_value(message: Message, session, user: User, state) -> None:
     if message.chat.type != 'private' or message.chat.id != user.telegram_id:
         return
-    from app.services.message_cleanup import CHAT_SETTING, manager, parse_interval
+    from app.services.message_cleanup import CHAT_SETTING, manager, parse_interval, visible_notice
     from app.services.settings_service import set_value
     try:
         seconds = parse_interval(message.text)
@@ -173,7 +173,8 @@ async def personal_autodelete_value(message: Message, session, user: User, state
         await message.answer('⚠️ Настройка сохранена, но применить её сейчас не удалось. Перезапустите бота.')
         return
     await state.clear()
-    await message.answer(f'✅ Автоудаление в этом ЛС: {seconds} сек.' if seconds else '✅ Автоудаление в этом ЛС выключено; ожидающие удаления этого чата отменены.')
+    with visible_notice():
+        await message.answer(f'✅ Автоудаление в этом ЛС: {seconds} сек. Таймер удалит подтверждение не раньше чем через 30 секунд.' if seconds else '✅ Автоудаление в этом ЛС выключено; ожидающие удаления этого чата отменены.')
 
 
 @router.callback_query(F.data == 'u:clear_bot')

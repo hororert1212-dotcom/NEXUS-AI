@@ -135,6 +135,47 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
             await dp.feed_update(bot, Update(update_id=36, callback_query=unsafe), settings=settings)
             assert any('личном чате' in (text or '') for text in bot.session.callback_answers)
 
+            # Автоудаление: меню и реальный callback через dispatcher, с отдельными правами.
+            from app.services.message_cleanup import manager as cleanup_manager, CHAT_SETTING
+            from app.services.settings_service import get_raw
+            auto_button = next(b for row in group_menu.reply_markup.inline_keyboard for b in row if b.callback_data == 'g:autodelete')
+            auto_open = CallbackQuery(id='auto-menu', from_user=author, chat_instance='test-chat', message=group_menu, data=auto_button.callback_data)
+            await dp.feed_update(bot, Update(update_id=37, callback_query=auto_open), settings=settings)
+            auto_menu = bot.session.messages[-1]
+            assert 'Автоудаление сообщений бота' in auto_menu.text
+            assert '/autodelete@TestBot 5 мин' in auto_menu.text
+            choose = next(b for row in auto_menu.reply_markup.inline_keyboard for b in row if b.callback_data == 'g:autodel:300')
+            forbidden_auto = CallbackQuery(id='auto-forbidden', from_user=stranger, chat_instance='test-chat', message=auto_menu, data=choose.callback_data)
+            await dp.feed_update(bot, Update(update_id=38, callback_query=forbidden_auto), settings=settings)
+            assert -100123 not in cleanup_manager.chat_intervals
+            auto_pick = CallbackQuery(id='auto-pick', from_user=author, chat_instance='test-chat', message=auto_menu, data=choose.callback_data)
+            await dp.feed_update(bot, Update(update_id=39, callback_query=auto_pick), settings=settings)
+            assert cleanup_manager.chat_intervals[-100123] == 300
+            assert 'Автоудаление в этой группе: 300 сек' in bot.session.messages[-1].text
+            async with create_session() as session:
+                assert await get_raw(session, CHAT_SETTING + '-100123') == '300'
+            # Подключаем исходящую middleware к тестовому Telegram и проверяем таймер.
+            bot.session.middleware(cleanup_manager.middleware)
+            auto_command = Message(message_id=40, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=author, text='/autodelete@TestBot 1 сек')
+            await dp.feed_update(bot, Update(update_id=40, message=auto_command), settings=settings)
+            confirmation_msg = bot.session.messages[-1]
+            assert 'Автоудаление в этой группе: 1 сек' in confirmation_msg.text
+            regular = await bot.send_message(-100123, 'Тестовое сообщение бота')
+            await cleanup_manager._persist_queue()
+            from app.database.models import PendingBotMessageDeletion
+            from sqlalchemy import update
+            from datetime import timedelta
+            async with create_session() as session:
+                notice = (await session.execute(select(PendingBotMessageDeletion).where(PendingBotMessageDeletion.chat_id == -100123, PendingBotMessageDeletion.message_id == confirmation_msg.message_id))).scalar_one()
+                assert (notice.delete_after - notice.sent_at).total_seconds() == 30
+                usual = (await session.execute(select(PendingBotMessageDeletion).where(PendingBotMessageDeletion.chat_id == -100123, PendingBotMessageDeletion.message_id == regular.message_id))).scalar_one()
+                assert (usual.delete_after - usual.sent_at).total_seconds() == 1
+                usual.delete_after = datetime.utcnow() - timedelta(seconds=1)
+                await session.commit()
+            await cleanup_manager._delete_due(bot)
+            assert (-100123, regular.message_id) in bot.session.deleted
+            assert (-100123, confirmation_msg.message_id) not in bot.session.deleted
+
             duel = Message(message_id=3, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=author, text='/duel@TestBot')
             await dp.feed_update(bot, Update(update_id=3, message=duel), settings=settings)
             assert any('Диалог двух ИИ' in text for text in bot.session.sent)
