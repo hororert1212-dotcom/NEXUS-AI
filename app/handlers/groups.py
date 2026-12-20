@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from weakref import WeakValueDictionary
 from datetime import datetime
 from typing import Optional
 
@@ -18,12 +19,18 @@ from app.utils.text import split_message
 router = Router(name="groups")
 router.message.filter(F.chat.type.in_({"group", "supergroup"}))
 router.callback_query.filter(F.message.chat.type.in_({"group", "supergroup"}))
-# Один пользовательский замок на все группы: настройки и очистка не гоняются с запросами.
-_locks = [asyncio.Lock() for _ in range(128)]
+# У каждого пользователя отдельный замок для всех групп: его память и
+# настройки защищены, но чужой запрос никогда не ждёт из-за коллизии хеша.
+# Слабые ссылки не удерживают замки неактивных пользователей навсегда.
+_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
 
 
 def _group_lock(chat_id: int, user_id: int) -> asyncio.Lock:
-    return _locks[hash(user_id) % len(_locks)]
+    lock = _locks.get(user_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _locks[user_id] = lock
+    return lock
 
 
 async def _is_admin(bot, chat_id: int, user_id: int, owner_id: int) -> bool:
