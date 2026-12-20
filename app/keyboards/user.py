@@ -106,7 +106,7 @@ def models_list_kb(
     b.button(text="🔎 Поиск по названию", callback_data=f"c:model_search:{order}:{group}")
     if search_active:
         b.button(text="✖️ Сбросить поиск", callback_data=f"c:model_reset:{order}:{group}")
-    for label, sort in (("⭐ Популярные в боте", "default"), ("🔤 Название", "name"), ("📥 Цена входа", "input"), ("📤 Цена выхода", "output")):
+    for label, sort in (("⭐ Популярные по Polza", "default"), ("🔤 Название", "name"), ("📥 Цена входа", "input"), ("📤 Цена выхода", "output")):
         b.button(text=label, callback_data=f"c:models:0:{sort}:{group}")
     b.button(text="🤖 AUTO-выбор", callback_data="c:auto")
     b.button(text="⬅️ Назад", callback_data="m:chat")

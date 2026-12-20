@@ -156,17 +156,25 @@ async def _dispatch(
         await callback.message.answer("Отправьте ключ Polza только в этом личном чате. Бот попробует удалить сообщение. Ключ хранится в базе бота без шифрования — защитите базу и её резервные копии. /cancel — отмена.")
         return
     if action == "polza_sync" and provider.name == "polza":
-        from app.ai.polza_catalog import CatalogError, fetch_catalog, sync_catalog, sync_summary
+        from app.ai.polza_catalog import CatalogError, fetch_catalog, sync_catalog, sync_summary, fetch_popularity, save_popularity
         await callback.answer("Обновляю каталог…")
         try:
             catalog = await fetch_catalog(registry.resolve_key(provider, settings) or "")
+            try:
+                popularity = await fetch_popularity()
+            except CatalogError:
+                popularity = None
             added, updated, skipped = await sync_catalog(session, provider, catalog, user.telegram_id)
+            if popularity is not None:
+                await save_popularity(session, popularity, user.telegram_id)
             await session.commit()
         except CatalogError:
             await callback.message.answer("Не удалось обновить каталог Polza. Проверьте ключ и соединение; запросы Polza без актуальной цены блокируются.")
             return
+        popularity_note = ("Рейтинг популярности Polza обновлён." if popularity is not None
+                           else "Рейтинг популярности не обновлён; сохранён предыдущий, если он был.")
         await callback.message.answer("Каталог Polza обновлён. " + sync_summary(added, updated, skipped)
-                                      + "\nМодели с неподдерживаемой тарификацией не добавляются.")
+                                      + "\n" + popularity_note + " Модели с неподдерживаемой тарификацией не добавляются.")
         return
 
     if action == "toggle":
@@ -352,13 +360,17 @@ async def on_polza_key(message: Message, state: FSMContext, session: "AsyncSessi
         await state.clear()
         await message.answer("Подключение не найдено.")
         return
-    from app.ai.polza_catalog import CatalogError, fetch_catalog, sync_catalog, sync_summary, verify_key
+    from app.ai.polza_catalog import CatalogError, fetch_catalog, sync_catalog, sync_summary, fetch_popularity, save_popularity, verify_key
     try:
         await verify_key(key)
         catalog = await fetch_catalog(key)
     except CatalogError:
         await message.answer("Не удалось проверить ключ или загрузить каталог. Ключ не сохранён; проверьте соединение и повторите.")
         return
+    try:
+        popularity = await fetch_popularity()
+    except CatalogError:
+        popularity = None
     # Официальный адрес обязателен: не отправляем ключ произвольному хосту.
     provider.base_url = "https://polza.ai/api/v1"
     provider.api_key = key
@@ -366,12 +378,16 @@ async def on_polza_key(message: Message, state: FSMContext, session: "AsyncSessi
     provider.enabled = True
     provider.status = "unconfigured"
     added, updated, skipped = await sync_catalog(session, provider, catalog, user.telegram_id)
+    if popularity is not None:
+        await save_popularity(session, popularity, user.telegram_id)
     await log_action(session, user, settings, "polza_connect", "provider", str(provider.id), "каталог обновлён")
     await session.commit()
     await state.clear()
     registry.clear_adapters()
+    popularity_note = ("Рейтинг популярности Polza обновлён." if popularity is not None
+                       else "Рейтинг популярности пока не обновлён.")
     await message.answer("✅ Ключ проверен, Polza включена. " + sync_summary(added, updated, skipped)
-                         + "\nЦены проверяются перед каждым запросом.")
+                         + "\n" + popularity_note + " Цены проверяются перед каждым запросом.")
 
 
 # ------------------------------------------------------------- FSM: подключение

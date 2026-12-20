@@ -91,12 +91,13 @@ async def test_filter_search_and_popularity_before_unavailable(monkeypatch):
     monkeypatch.setattr(limits, 'effective_plan', lambda *args: SimpleNamespace(value='premium'))
     monkeypatch.setattr('app.ai.pricing.model_credit_rate', AsyncMock(return_value=Decimal('1')))
     monkeypatch.setattr(model_groups, 'load_catalog_groups', AsyncMock(return_value={1: {'code'}, 2: {'code'}, 3: {'code'}}))
+    monkeypatch.setattr('app.ai.polza_catalog.load_popularity', AsyncMock(return_value=({'vendor/code_beta': 0, 'vendor/code_alpha': 1, 'vendor/code_failed': 2}, '2026-12-19T12:00:00+00:00')))
     seen = []
     monkeypatch.setattr(chat, 'models_list_kb', lambda rows, *args: seen.extend(rows))
     event = SimpleNamespace(answer=AsyncMock())
     await chat._show_models(event, None, None, SimpleNamespace(), 0, 'default', 'code', 'code_')
     assert [row[0] for row in seen] == [2, 1, 3]
-    assert 'популярные в этом боте' in event.answer.await_args.args[0]
+    assert 'популярность по Polza' in event.answer.await_args.args[0]
 
 
 def test_code_name_is_a_display_hint_only():

@@ -190,3 +190,80 @@ def sync_summary(added, updated, skipped):
         if slug in skipped:
             summary += f"\n• {escape(slug)}: {escape(skipped[slug])}."
     return summary
+
+
+async def fetch_popularity() -> list[str]:
+    """Порядок общего каталога Polza; не мировой рейтинг моделей.
+
+    Получаем все страницы публичного каталога, не отправляя API-ключ.
+    Неполный или противоречивый ответ не заменяет предыдущую копию.
+    """
+    ordered: list[str] = []
+    seen: set[str] = set()
+    expected_pages = None
+    expected_total = None
+    try:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+            for page in range(1, 51):
+                response = await client.get(
+                    'https://polza.ai/api/v1/models/catalog',
+                    params={'type': 'chat', 'sortBy': 'popular', 'sortOrder': 'desc',
+                            'page': page, 'limit': 100},
+                    headers={'accept-language': 'ru'},
+                )
+                response.raise_for_status()
+                body = response.json()
+                if not isinstance(body, dict):
+                    raise ValueError
+                data, meta = body.get('data'), body.get('meta')
+                if not isinstance(data, list) or not isinstance(meta, dict):
+                    raise ValueError
+                total, pages, actual_page = meta.get('total'), meta.get('totalPages'), meta.get('page')
+                if any(not isinstance(n, int) or isinstance(n, bool) for n in (total, pages, actual_page)):
+                    raise ValueError
+                if total <= 0 or not 1 <= pages <= 50 or actual_page != page:
+                    raise ValueError
+                if expected_pages is None:
+                    expected_pages, expected_total = pages, total
+                elif pages != expected_pages or total != expected_total:
+                    raise ValueError
+                if not data:
+                    raise ValueError
+                for item in data:
+                    slug = item.get('id') if isinstance(item, dict) else None
+                    if not isinstance(slug, str) or not slug or len(slug) > 120 or slug in seen:
+                        raise ValueError
+                    ordered.append(slug)
+                    seen.add(slug)
+                if page == expected_pages:
+                    if len(ordered) != expected_total:
+                        raise ValueError
+                    return ordered
+    except (httpx.HTTPError, ValueError, TypeError):
+        raise CatalogError('Не удалось получить рейтинг популярности Polza') from None
+    raise CatalogError('Не удалось получить рейтинг популярности Polza')
+
+
+async def save_popularity(session, ordered: list[str], updated_by: int) -> None:
+    from datetime import datetime, timezone
+    await set_value(session, 'polza_popularity', {
+        'ids': ordered, 'updated_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+    }, updated_by=updated_by)
+
+
+async def load_popularity(session) -> tuple[dict[str, int], str | None]:
+    import json
+    from app.services.settings_service import get_raw
+    raw = await get_raw(session, 'polza_popularity')
+    if not raw:
+        return {}, None
+    try:
+        data = json.loads(raw)
+        ids, timestamp = data['ids'], data['updated_at']
+        if not isinstance(ids, list) or not ids or not isinstance(timestamp, str):
+            raise ValueError
+        if not all(isinstance(slug, str) and slug for slug in ids) or len(set(ids)) != len(ids):
+            raise ValueError
+        return {slug: rank for rank, slug in enumerate(ids)}, timestamp
+    except (ValueError, TypeError, KeyError):
+        return {}, None

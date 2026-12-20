@@ -240,9 +240,12 @@ async def _show_models(
         metadata = await load_catalog_groups(session)
         entries = [entry for entry in entries if group in groups_for_model(entry[0], metadata)]
     entries = await sort_entries(session, entries, settings, order)
+    popularity_updated = None
     if order == "default":
-        # Популярность — только реальные успешные запросы пользователей этого бота.
-        entries.sort(key=lambda entry: -(entry[0].requests_total or 0))
+        from app.ai.polza_catalog import load_popularity
+        ranks, popularity_updated = await load_popularity(session)
+        # Только совпадающие ID из общего каталога Polza; неизвестные — после известных.
+        entries.sort(key=lambda entry: (ranks.get(entry[0].slug, len(ranks)), entry[0].display_name.casefold()))
     # Локально не настроенные тарифы нельзя отмечать доступными.
     from app.ai.pricing import PricingConfigurationError, is_polza, model_credit_rate
     checked_entries = []
@@ -288,17 +291,22 @@ async def _show_models(
         prices.append(f"• {escape(model.display_name)}: {label}")
     if not prices:
         prices.append("По вашему запросу модели не найдены.")
-    sort_label = "популярные в этом боте" if order == "default" else SORT_LABELS[order]
+    sort_label = "популярность по Polza" if order == "default" else SORT_LABELS[order]
     query_text = f" · поиск: <code>{escape(query)}</code>" if query else ""
     group_note = ""
     if group == "image":
         group_note = "\n🖼 Для Polza поддержка фото только заявлена в каталоге; обработка фото через Polza пока отключена. Генерация картинок здесь не подключена."
     elif group == "code":
         group_note = "\n💻 Группа определяется по данным каталога или названию модели; качество кода не проверялось."
+    if order == "default":
+        popularity_note = (f"Порядок популярности каталога Polza от {escape(popularity_updated)}; это не мировой рейтинг. Неизвестные модели — после известных."
+                           if popularity_updated else "Рейтинг Polza не загружен: попросите администратора обновить каталог. Порядок без рейтинга — по названию.")
+    else:
+        popularity_note = "Цены Polza проверяются перед запросом."
     text = (
         f"🤖 <b>Выбор нейросети</b> · {GROUP_LABELS[group]} · {sort_label}{query_text}\n"
         f"Найдено: {len(entries)} · страница {page + 1}/{total_pages}{group_note}\n"
-        "Популярность рассчитана по успешным запросам этого бота, не по мировому рейтингу. Цены Polza проверяются перед запросом.\n\n"
+        f"{popularity_note}\n\n"
         "🟢 — ранее ответила или проверена, ✅ — настроена, но не проверена, 🔒 — не входит в тариф, ⚙️ — недоступна.\n"
         "Все модели расходуют NC. AUTO сам выбирает модель и её тариф.\n"
         "Если провайдер не передал расход, используется приблизительная оценка.\n\n"
