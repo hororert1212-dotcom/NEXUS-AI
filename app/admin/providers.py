@@ -142,6 +142,30 @@ async def _dispatch(
         await _show_card(callback, session, user, settings, provider)
         return
 
+    if action == "polza_key" and provider.name == "polza":
+        if callback.message.chat.type != "private":
+            await callback.answer("Откройте админку в личном чате с ботом", show_alert=True)
+            return
+        await state.clear()
+        await state.update_data(polza_provider_id=provider.id)
+        await state.set_state(AdminStates.polza_key)
+        await callback.answer()
+        await callback.message.answer("Отправьте ключ Polza только в этом личном чате. Бот попробует удалить сообщение. Ключ хранится в базе бота без шифрования — защитите базу и её резервные копии. /cancel — отмена.")
+        return
+    if action == "polza_sync" and provider.name == "polza":
+        from app.ai.polza_catalog import CatalogError, fetch_catalog, sync_recommended
+        await callback.answer("Обновляю каталог…")
+        try:
+            catalog = await fetch_catalog(registry.resolve_key(provider, settings) or "")
+            added, updated, skipped = await sync_recommended(session, provider, catalog, user.telegram_id)
+            await session.commit()
+        except CatalogError:
+            await callback.message.answer("Не удалось обновить каталог Polza. Проверьте ключ и соединение; запросы Polza без актуальной цены блокируются.")
+            return
+        skipped_text = ", ".join(skipped) or "нет"
+        await callback.message.answer(f"Каталог обновлён: добавлено {len(added)}, обновлено {len(updated)}. Пропущены: {skipped_text}. Причины: модель отсутствует, тариф небезопасен или ID занят другим провайдером.")
+        return
+
     if action == "toggle":
         provider.enabled = not provider.enabled
         if not provider.enabled:
@@ -253,7 +277,7 @@ async def _show_card(
     )
     if provider.last_error:
         text += f"Последняя ошибка: <code>{redact(provider.last_error)}</code>\n"
-    await admin_edit(callback, text, provider_kb(provider.id, provider.enabled))
+    await admin_edit(callback, text, provider_kb(provider.id, provider.enabled, provider.name == "polza"))
 
 
 async def _show_provider_models(
@@ -299,6 +323,52 @@ async def _show_provider_models(
             ]
         ),
     )
+
+
+@router.message(AdminStates.polza_key, F.text)
+async def on_polza_key(message: Message, state: FSMContext, session: "AsyncSession", user: User, settings: Settings) -> None:
+    if not has_permission(user, settings, Permission.MANAGE_KEYS):
+        await state.clear()
+        await message.answer("⛔ Нет прав")
+        return
+    if message.chat.type != "private":
+        await state.clear()
+        await message.answer("Не отправляйте ключ в группе. Отзовите его в Polza и используйте личный чат с ботом.")
+        return
+    key = (message.text or "").strip()
+    try:
+        await message.delete()
+    except Exception:
+        await message.answer("⚠️ Не удалось удалить сообщение с ключом. Удалите его вручную.")
+    if not 8 <= len(key) <= 255 or any(c.isspace() for c in key):
+        await message.answer("Некорректный формат ключа; попробуйте снова или /cancel.")
+        return
+    data = await state.get_data()
+    provider = await session.get(Provider, data.get("polza_provider_id"))
+    if provider is None or provider.name != "polza":
+        await state.clear()
+        await message.answer("Подключение не найдено.")
+        return
+    from app.ai.polza_catalog import CatalogError, fetch_catalog, sync_recommended, verify_key
+    try:
+        await verify_key(key)
+        catalog = await fetch_catalog(key)
+    except CatalogError:
+        await message.answer("Не удалось проверить ключ или загрузить каталог. Ключ не сохранён; проверьте соединение и повторите.")
+        return
+    # Официальный адрес обязателен: не отправляем ключ произвольному хосту.
+    provider.base_url = "https://polza.ai/api/v1"
+    provider.api_key = key
+    provider.api_key_env = None
+    provider.enabled = True
+    provider.status = "unconfigured"
+    added, updated, skipped = await sync_recommended(session, provider, catalog, user.telegram_id)
+    await log_action(session, user, settings, "polza_connect", "provider", str(provider.id), "каталог обновлён")
+    await session.commit()
+    await state.clear()
+    registry.clear_adapters()
+    skipped_text = ", ".join(skipped) or "нет"
+    await message.answer(f"✅ Ключ проверен, Polza включена. Добавлено: {len(added)}, обновлено: {len(updated)}. Пропущены: {skipped_text}. Причины: модель отсутствует, тариф небезопасен или ID занят. Цены проверяются перед каждым запросом.")
 
 
 # ------------------------------------------------------------- FSM: подключение
@@ -408,17 +478,65 @@ async def _create_provider(target, state: FSMContext) -> None:  # noqa: ANN001
 
 
 @router.callback_query(F.data == "a:m_add")
-async def cb_model_add(callback: CallbackQuery, state: FSMContext, user: User, settings: Settings) -> None:
+async def cb_model_add(callback: CallbackQuery, state: FSMContext, user: User, settings: Settings, session: "AsyncSession") -> None:
     if await ensure_admin(callback, user, settings, Permission.MANAGE_KEYS) is None:
         return
     await state.clear()
-    await state.set_state(AdminStates.model_slug)
+    await state.set_state(AdminStates.model_provider)
     await callback.answer()
-    await callback.message.answer(
-        "➕ <b>Новая модель</b>\n\n"
-        "Шаг 1/4 — реальный ID модели у провайдера (точно как в API), "
-        "например <code>gpt-6-luna</code> или <code>deepseek-v4-flash</code>."
-    )
+    await _choose_model_provider(callback, session, 0)
+
+
+async def _choose_model_provider(callback: CallbackQuery, session, page: int) -> None:
+    from sqlalchemy import select
+    providers = (await session.execute(select(Provider).where(Provider.enabled.is_(True)).order_by(Provider.priority, Provider.id))).scalars().all()
+    if not providers:
+        await callback.message.answer("Нет включённых подключений — сначала включите нужного провайдера.")
+        return
+    pages = max(1, (len(providers) + 7) // 8)
+    page = max(0, min(page, pages - 1))
+    rows = [[InlineKeyboardButton(text=p.display_name, callback_data=f"a:mp:{p.id}")] for p in providers[page * 8:(page + 1) * 8]]
+    nav = []
+    if page:
+        nav.append(InlineKeyboardButton(text="⬅️", callback_data=f"a:mp_page:{page - 1}"))
+    if page + 1 < pages:
+        nav.append(InlineKeyboardButton(text="➡️", callback_data=f"a:mp_page:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    await callback.message.answer(f"➕ Модель: сначала выберите провайдера · {page + 1}/{pages}.",
+                                  reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+@router.callback_query(AdminStates.model_provider, F.data.startswith("a:mp_page:"))
+async def model_provider_page(callback: CallbackQuery, state: FSMContext, user: User, settings: Settings, session: "AsyncSession") -> None:
+    if await ensure_admin(callback, user, settings, Permission.MANAGE_KEYS) is None:
+        return
+    try:
+        page = int(callback.data.rsplit(":", 1)[-1])
+    except ValueError:
+        await callback.answer("Неверная страница", show_alert=True)
+        return
+    await callback.answer()
+    await _choose_model_provider(callback, session, page)
+
+
+@router.callback_query(AdminStates.model_provider, F.data.startswith("a:mp:"))
+async def model_provider_pick(callback: CallbackQuery, state: FSMContext, user: User, settings: Settings, session: "AsyncSession") -> None:
+    if await ensure_admin(callback, user, settings, Permission.MANAGE_KEYS) is None:
+        return
+    try:
+        provider_id = int(callback.data.rsplit(":", 1)[-1])
+    except ValueError:
+        await callback.answer("Неверный провайдер", show_alert=True)
+        return
+    provider = await session.get(Provider, provider_id, populate_existing=True)
+    if provider is None or not provider.enabled:
+        await callback.answer("Провайдер недоступен", show_alert=True)
+        return
+    await state.update_data(m_provider_id=provider.id)
+    await state.set_state(AdminStates.model_slug)
+    await callback.answer("Провайдер выбран")
+    await callback.message.answer("Шаг 1/4 — введите точный ID модели из каталога выбранного провайдера.")
 
 
 @router.message(AdminStates.model_slug, F.text)
@@ -433,58 +551,70 @@ async def on_model_slug(message: Message, state: FSMContext) -> None:
 
 
 @router.message(AdminStates.model_display, F.text)
-async def on_model_display(message: Message, state: FSMContext) -> None:
+async def on_model_display(message: Message, state: FSMContext, session: "AsyncSession") -> None:
     display = (message.text or "").strip()[:120]
     if not display:
         await message.answer("Имя не может быть пустым.")
         return
     await state.update_data(m_display=display)
     await state.set_state(AdminStates.model_price_in)
-    await message.answer(
-        "Шаг 3/4 — цена входящих токенов за 1М в USD "
-        "(0 — не тарифицировать):"
-    )
+    data = await state.get_data()
+    provider = await session.get(Provider, data.get("m_provider_id")) if data.get("m_provider_id") else None
+    from app.ai.pricing import is_polza
+    if provider and is_polza(provider):
+        await message.answer("Шаг 3/4 — актуальная цена Polza за 1 млн входных токенов в РУБЛЯХ. Сверьте каталог провайдера; число больше нуля.")
+    else:
+        await message.answer("Шаг 3/4 — цена входящих токенов за 1М в USD (0 — цена не задана):")
 
 
 @router.message(AdminStates.model_price_in, F.text)
-async def on_model_price_in(message: Message, state: FSMContext) -> None:
+async def on_model_price_in(message: Message, state: FSMContext, session: "AsyncSession") -> None:
     try:
         price = Decimal((message.text or "0").strip().replace(",", "."))
-        if price < 0:
+        if not price.is_finite() or not Decimal("0") <= price <= Decimal("1000000"):
             raise InvalidOperation
     except (InvalidOperation, ValueError):
         await message.answer("Укажите число, например 0.15 или 0.")
         return
+    data = await state.get_data()
+    provider = await session.get(Provider, data.get("m_provider_id")) if data.get("m_provider_id") else None
+    from app.ai.pricing import is_polza
+    if provider and is_polza(provider) and price < Decimal("0.001"):
+        await message.answer("Для Polza укажите подтверждённую цену больше нуля (от 0.001 ₽).")
+        return
     await state.update_data(m_price_in=str(price))
     await state.set_state(AdminStates.model_price_out)
-    await message.answer("Шаг 4/4 — цена исходящих токенов за 1М в USD:")
+    await message.answer("Шаг 4/4 — цена исходящих токенов за 1М в " + ("РУБЛЯХ:" if provider and is_polza(provider) else "USD:"))
 
 
 @router.message(AdminStates.model_price_out, F.text)
 async def on_model_price_out(
     message: Message, state: FSMContext, session: "AsyncSession", user: User, settings: Settings
 ) -> None:
+    if not has_permission(user, settings, Permission.MANAGE_KEYS):
+        await state.clear()
+        await message.answer("⛔ Нет прав")
+        return
     try:
         price = Decimal((message.text or "0").strip().replace(",", "."))
-        if price < 0:
+        if not price.is_finite() or not Decimal("0") <= price <= Decimal("1000000"):
             raise InvalidOperation
     except (InvalidOperation, ValueError):
-        await message.answer("Укажите число, например 0.6 или 0.")
+        await message.answer("Укажите число от 0 до 1000000.")
         return
     data = await state.get_data()
-    await state.clear()
-
     from sqlalchemy import select
-
-    providers = list(
-        (await session.execute(select(Provider).order_by(Provider.priority))).scalars()
-    )
-    enabled_providers = [p for p in providers if p.enabled]
-    if not enabled_providers:
-        await message.answer("Нет включённых подключений — сначала создайте его.")
+    provider = await session.get(Provider, data.get("m_provider_id")) if data.get("m_provider_id") else None
+    if provider is None or not provider.enabled:
+        await state.clear()
+        await message.answer("Провайдер не выбран или отключён. Начните добавление модели заново.")
         return
-    provider = enabled_providers[0]
 
+    from app.ai.pricing import is_polza
+    polza = is_polza(provider)
+    if polza and price < Decimal("0.001"):
+        await message.answer("Для Polza укажите подтверждённую цену больше нуля (от 0.001 ₽).")
+        return
     existing = (
         await session.execute(select(AIModel).where(AIModel.slug == data["m_slug"]))
     ).scalar_one_or_none()
@@ -501,22 +631,29 @@ async def on_model_price_out(
         capabilities="text",
         is_free=False,
         allowed_plans="trial,premium,pro",
-        price_in=Decimal(data["m_price_in"]),
-        price_out=Decimal(price),
+        price_in=Decimal("0") if polza else Decimal(data["m_price_in"]),
+        price_out=Decimal("0") if polza else Decimal(price),
         enabled=True,
         status=ModelStatus.UNCONFIGURED.value,
         priority=100,
     )
     session.add(model)
+    await session.flush()
+    if polza:
+        from app.services.settings_service import set_value
+        await set_value(session, f"polza_rub_in:{model.id}", data["m_price_in"], updated_by=user.telegram_id)
+        await set_value(session, f"polza_rub_out:{model.id}", str(price), updated_by=user.telegram_id)
     await log_action(
         session, user, settings, "model_add", "model", model.slug,
         f"provider={provider.name}",
     )
     await session.commit()
+    await state.clear()
+    note = " Цены Polza сохранены вручную: следите за их актуальностью." if polza else ""
     await message.answer(
         f"✅ Модель <code>{model.slug}</code> добавлена "
         f"(провайдер: {provider.display_name}).\n"
-        "Не забудьте проверить подключение провайдера."
+        "Не забудьте проверить подключение провайдера." + note
     )
 
 
@@ -539,8 +676,11 @@ async def cb_models_list(
     from sqlalchemy import select
 
     models = list(
-        (await session.execute(select(AIModel).order_by(AIModel.priority))).scalars()
+        (await session.execute(select(AIModel).order_by(AIModel.priority, AIModel.display_name))).scalars()
     )
+    from app.ai.model_sort import SORT_LABELS, sort_entries
+    order = parts[3] if len(parts) > 3 and parts[3] in SORT_LABELS else "default"
+    models = [row[0] for row in await sort_entries(session, [(model,) for model in models], settings, order)]
     total = len(models)
     total_pages = page_total(total, PAGE_SIZE)
     page = max(0, min(page, total_pages - 1))
@@ -549,9 +689,10 @@ async def cb_models_list(
     text = (
         "🤖 <b>Управление нейросетями</b>\n\n"
         "🟢 работает · 🔴 недоступна · 🟠 квота · ⚪ не настроена\n"
-        f"Всего: {total} · Страница {page + 1}/{total_pages}"
+        f"Всего: {total} · Страница {page + 1}/{total_pages}\n"
+        f"Сортировка: {SORT_LABELS[order]}. Мощность: достоверный рейтинг отсутствует."
     )
-    await admin_edit(callback, text, models_admin_kb(rows, page, total_pages))
+    await admin_edit(callback, text, models_admin_kb(rows, page, total_pages, order))
 
 
 @router.callback_query(F.data.startswith("a:m:"))
@@ -584,10 +725,18 @@ async def cb_model_actions(
         await state.set_state(AdminStates.model_nc_rate)
         await state.update_data(nc_model_id=model.id)
         await callback.answer()
-        await callback.message.answer(
-            "🪙 Введите цену NC за 1000 входных и выходных токенов (например, 10). "
-            "Число больше 0; /cancel — отмена. Себестоимость API не изменится."
-        )
+        from app.ai.pricing import is_polza
+        if provider and is_polza(provider):
+            await callback.message.answer(
+                "Введите ДВЕ актуальные цены Polza в рублях за 1 млн токенов: вход выход, например 5.49 10.99. "
+                "Проверьте цены в каталоге Polza и вводите вручную. Текстовые NC будут рассчитаны из 1,66 ₽/⭐ и 20% маржи; "
+                "фото и дополнительные сборы не включены. /cancel — отмена."
+            )
+        else:
+            await callback.message.answer(
+                "🪙 Введите цену NC за 1000 входных и выходных токенов (например, 10). "
+                "Число больше 0; /cancel — отмена. Себестоимость API не изменится."
+            )
         return
 
     if action == "toggle":
@@ -686,9 +835,25 @@ async def _show_model_card(
     provider: Optional[Provider],
 ) -> None:
     from app.ai.capabilities import describe
-    from app.ai.pricing import model_credit_rate
-    nc_rate = await model_credit_rate(session, model)
-    rate_text = f"{nc_rate} NC / 1000 токенов" if nc_rate is not None else "по цене API и курсу USD→NC"
+    from app.ai.pricing import (model_credit_rate, PolzaRate, PricingConfigurationError,
+                                polza_rates_per_thousand, is_polza)
+    try:
+        nc_rate = await model_credit_rate(session, model)
+    except PricingConfigurationError:
+        nc_rate = None
+        rate_text = "не настроен: запросы отключены"
+    else:
+        if isinstance(nc_rate, PolzaRate):
+            rate_in, rate_out = polza_rates_per_thousand(nc_rate)
+            rate_text = f"{rate_in:.3f} / {rate_out:.3f} NC за 1000 входных / выходных"
+        else:
+            rate_text = f"{nc_rate} NC / 1000 токенов" if nc_rate is not None else "по цене API и курсу USD→NC"
+    if provider and is_polza(provider):
+        api_price = (f"{nc_rate.input_rub_per_million} / {nc_rate.output_rub_per_million} ₽ за 1М токенов (введено владельцем)"
+                     if isinstance(nc_rate, PolzaRate) else "не настроена в ₽")
+        api_price += " · USD-статистика Polza не учитывает эти расходы"
+    else:
+        api_price = f"{model.price_in} / {model.price_out} $ за 1М токенов"
 
     text = (
         f"🤖 <b>{model.display_name}</b>\n\n"
@@ -697,7 +862,7 @@ async def _show_model_card(
         f"Категория: {model.category} · Возможности: {describe(model)}\n"
         f"FREE: {'да' if model.is_free else 'нет'}\n"
         f"Тарифы: {model.allowed_plans or 'все'}\n"
-        f"Цена API: {model.price_in} / {model.price_out} $ за 1М токенов\n"
+        f"Цена API: {api_price}\n"
         f"Цена пользователю: {rate_text}\n"
         f"Статус: {model.status} · Включена: {'да' if model.enabled else 'нет'}\n"
         f"По умолчанию: {'да' if model.is_default else 'нет'}\n"
@@ -760,18 +925,42 @@ async def on_model_nc_rate(message: Message, session: "AsyncSession", user: User
         await state.clear()
         await message.answer("⛔ Нет прав")
         return
-    try:
-        value = Decimal((message.text or "").strip().replace(",", "."))
-        if not value.is_finite() or not Decimal("0.001") <= value <= Decimal("1000000"):
-            raise ValueError
-    except (ValueError, InvalidOperation):
-        await message.answer("Введите число от 0.001 до 1000000 NC за 1000 токенов.")
-        return
     data = await state.get_data()
     model = await session.get(AIModel, data.get("nc_model_id"))
     if model is None:
         await state.clear()
         await message.answer("Модель не найдена.")
+        return
+    provider = await session.get(Provider, model.provider_id)
+    from app.ai.pricing import is_polza, PolzaRate, polza_rates_per_thousand
+    raw = (message.text or "").strip().replace(",", ".").split()
+    if provider and is_polza(provider):
+        try:
+            if len(raw) != 2:
+                raise ValueError
+            rub_in, rub_out = map(Decimal, raw)
+            if any(not value.is_finite() or not Decimal("0.001") <= value <= Decimal("1000000") for value in (rub_in, rub_out)):
+                raise ValueError
+        except (ValueError, InvalidOperation):
+            await message.answer("Введите две цены в ₽ за 1 млн токенов через пробел, каждая от 0.001 до 1000000.")
+            return
+        await set_value(session, f"polza_rub_in:{model.id}", str(rub_in), updated_by=user.telegram_id)
+        await set_value(session, f"polza_rub_out:{model.id}", str(rub_out), updated_by=user.telegram_id)
+        await log_action(session, user, settings, "polza_rate", "model", model.slug, f"in={rub_in},out={rub_out}")
+        await session.commit()
+        await state.clear()
+        rate_in, rate_out = polza_rates_per_thousand(PolzaRate(rub_in, rub_out))
+        await message.answer(f"✅ Текстовая цена: {rate_in:.3f} / {rate_out:.3f} NC за 1000 входных / выходных. "
+                             "Проверяйте цены Polza: они не обновляются автоматически.")
+        return
+    try:
+        if len(raw) != 1:
+            raise ValueError
+        value = Decimal(raw[0])
+        if not value.is_finite() or not Decimal("0.001") <= value <= Decimal("1000000"):
+            raise ValueError
+    except (ValueError, InvalidOperation):
+        await message.answer("Введите число от 0.001 до 1000000 NC за 1000 токенов.")
         return
     await set_value(session, f"model_nc_rate:{model.id}", value, updated_by=user.telegram_id)
     await log_action(session, user, settings, "model_nc_rate", "model", model.slug, str(value))

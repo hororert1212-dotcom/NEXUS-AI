@@ -81,6 +81,8 @@ class Settings(BaseSettings):
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     mistral_api_key: Optional[str] = None
     mistral_base_url: str = "https://api.mistral.ai/v1"
+    polza_api_key: Optional[str] = None
+    polza_base_url: str = "https://polza.ai/api/v1"
     ollama_base_url: str = "http://localhost:11434/v1"
 
     # --- Прочее ---
@@ -96,7 +98,8 @@ class Settings(BaseSettings):
     def is_configured(self) -> bool:
         """Есть ли хотя бы один AI-ключ в окружении."""
         return bool(
-            self.openai_api_key
+            self.polza_api_key
+            or self.openai_api_key
             or self.deepseek_api_key
             or self.gemini_api_key
             or self.anthropic_api_key

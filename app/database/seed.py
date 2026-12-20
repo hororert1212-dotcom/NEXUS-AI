@@ -28,6 +28,7 @@ PROVIDERS_SEED: list[tuple[str, str, str, str, str | None, int, bool]] = [
     ("groq", "Groq", "openai_compatible", "groq_base_url", "GROQ_API_KEY", 30, True),
     ("openrouter", "OpenRouter", "openai_compatible", "openrouter_base_url", "OPENROUTER_API_KEY", 40, True),
     ("mistral", "Mistral AI", "openai_compatible", "mistral_base_url", "MISTRAL_API_KEY", 45, True),
+    ("polza", "Polza.ai", "openai_compatible", "polza_base_url", "POLZA_API_KEY", 48, False),
     ("ollama", "Ollama (локальный)", "openai_compatible", "ollama_base_url", None, 50, False),
 ]
 

@@ -2,12 +2,40 @@
 
 from __future__ import annotations
 
-from decimal import Decimal, ROUND_HALF_UP
+from dataclasses import dataclass
+from decimal import Decimal, ROUND_HALF_UP, ROUND_CEILING, InvalidOperation
+from urllib.parse import urlsplit
 from typing import Optional
 
 from app.config import Settings, get_settings
 
 MILLION = Decimal("1000000")
+
+
+class PricingConfigurationError(ValueError):
+    """Тариф не подтверждён: запрос нельзя отправлять за счёт владельца."""
+
+
+@dataclass(frozen=True)
+class PolzaRate:
+    input_rub_per_million: Decimal
+    output_rub_per_million: Decimal
+
+
+# Расчётные условия, подтверждённые владельцем, не фактический курс вывода Stars.
+POLZA_NET_RUB_PER_STAR = Decimal("1.66")
+POLZA_MARGIN = Decimal("0.20")
+POLZA_NC_PER_STAR = Decimal("3000")
+
+
+def is_polza(provider) -> bool:
+    host = (urlsplit(provider.base_url or "").hostname or "").lower()
+    return provider.name.lower() == "polza" or host == "polza.ai"
+
+
+def polza_rates_per_thousand(rate: PolzaRate) -> tuple[Decimal, Decimal]:
+    factor = POLZA_NC_PER_STAR / (POLZA_NET_RUB_PER_STAR * (Decimal(1) - POLZA_MARGIN) * Decimal(1000))
+    return rate.input_rub_per_million * factor, rate.output_rub_per_million * factor
 
 
 def estimate_tokens(text: str) -> int:
@@ -82,6 +110,20 @@ async def model_credit_rate(session, model) -> Optional[Decimal]:
     Админский тариф отделён от себестоимости провайдера.
     """
     from app.services.settings_service import get_raw
+    from app.database.models import Provider
+    provider = await session.get(Provider, model.provider_id)
+    if provider is not None and is_polza(provider):
+        try:
+            raw_in = await get_raw(session, f"polza_rub_in:{model.id}")
+            raw_out = await get_raw(session, f"polza_rub_out:{model.id}")
+            if raw_in is None or raw_out is None:
+                raise ValueError
+            rub_in, rub_out = Decimal(raw_in), Decimal(raw_out)
+            if not rub_in.is_finite() or not rub_out.is_finite() or rub_in <= 0 or rub_out <= 0:
+                raise ValueError
+            return PolzaRate(rub_in, rub_out)
+        except (ValueError, InvalidOperation) as exc:
+            raise PricingConfigurationError("У модели Polza не настроены актуальные цены в рублях.") from exc
     value = await get_raw(session, f"model_nc_rate:{model.id}")
     if value is not None:
         rate = Decimal(value)
@@ -100,6 +142,13 @@ def charge_for_model(model, tokens_in: int, tokens_out: int, reasoning_tokens: i
     Reasoning не суммируется с выходом второй раз для тарифа NC/1000:
     у OpenAI-совместимых API reasoning входит в completion_tokens.
     """
+    if isinstance(rate, PolzaRate):
+        # Polza указывает цены в рублях, не выдаём их за USD в статистике.
+        # Reasoning обычно уже включён в completion_tokens; без двойного счёта.
+        nc_in, nc_out = polza_rates_per_thousand(rate)
+        charge = ((Decimal(max(0, tokens_in)) * nc_in + Decimal(max(0, tokens_out)) * nc_out)
+                  / Decimal(1000)).quantize(Decimal("0.001"), rounding=ROUND_CEILING)
+        return Decimal("0"), max(charge, Decimal("0.001")) if tokens_in + tokens_out > 0 else charge
     usd, _ = cost_for_model(model, tokens_in, tokens_out, reasoning_tokens, settings)
     if rate is not None:
         charge = (Decimal(max(0, tokens_in) + max(0, tokens_out)) * rate / Decimal(1000)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)

@@ -152,6 +152,23 @@ async def handle_text(
         return ChatOutcome(ok=False, error_kind="no_model", user_error=reason)
     if require_preferred and preferred_slug and model.slug != preferred_slug:
         return ChatOutcome(ok=False, error_kind="no_model", user_error="Выбранная модель недоступна для вашего тарифа или провайдера.")
+    try:
+        nc_rate = await pricing.model_credit_rate(session, model)
+    except pricing.PricingConfigurationError:
+        return ChatOutcome(ok=False, error_kind="pricing_unconfigured", user_error="⚠️ Цена модели Polza не настроена. Обратитесь к владельцу бота.")
+
+    if isinstance(nc_rate, pricing.PolzaRate):
+        # Перед каждым запросом проверяем текущий тариф и дополнительные сборы.
+        from app.ai.polza_catalog import CatalogError, fetch_catalog, parse_model
+        try:
+            from urllib.parse import urlsplit
+            url = urlsplit(provider.base_url)
+            if url.scheme != "https" or url.hostname != "polza.ai" or url.port not in (None, 443) or url.username or url.password:
+                raise CatalogError("Небезопасный адрес провайдера")
+            catalog = await fetch_catalog(registry.resolve_key(provider, settings) or "")
+            nc_rate = parse_model(catalog.get(model.slug)).rate
+        except (CatalogError, ValueError):
+            return ChatOutcome(ok=False, error_kind="pricing_unconfigured", user_error="⚠️ Не удалось подтвердить текущую текстовую цену Polza или обнаружены дополнительные сборы. Запрос не отправлен.")
 
     # Резерв пятичасового лимита (атомарно)
     try:
@@ -177,9 +194,11 @@ async def handle_text(
         pricing.estimate_tokens(m.content if isinstance(m.content, str) else "")
         for m in messages
     )
+    if isinstance(nc_rate, pricing.PolzaRate):
+        # Запас на сериализацию сообщений и многобайтовый текст; это всё равно оценка.
+        est_in = sum(len(m.content.encode("utf-8")) + 16 for m in messages if isinstance(m.content, str)) + 16
     est_out = max_tokens or settings.ai_default_max_tokens
     # Резервируем максимум выходных токенов, а не половину.
-    nc_rate = await pricing.model_credit_rate(session, model)
     _, est_credits = pricing.charge_for_model(model, est_in, est_out, 0, nc_rate, settings)
     reserved_credits = Decimal("0")
     if est_credits > 0:
@@ -304,7 +323,9 @@ async def handle_text(
     if result.usage.tokens_in <= 0:
         result.usage.tokens_in = est_in
     if result.usage.tokens_out <= 0 and result.text:
-        result.usage.tokens_out = pricing.estimate_tokens(result.text)
+        result.usage.tokens_out = (len(result.text.encode("utf-8")) + 16
+                                   if isinstance(nc_rate, pricing.PolzaRate)
+                                   else pricing.estimate_tokens(result.text))
     actual_usd, actual_credits = pricing.charge_for_model(
         model, result.usage.tokens_in, result.usage.tokens_out,
         result.usage.reasoning_tokens, nc_rate, settings,
@@ -405,6 +426,9 @@ async def handle_vision(
     )
     if model is None or provider is None:
         return ChatOutcome(ok=False, error_kind="no_model", user_error=reason)
+    # Фото тарифицируются отдельно и не входят в подтверждённую текстовую экономику Polza.
+    if pricing.is_polza(provider):
+        return ChatOutcome(ok=False, error_kind="pricing_unconfigured", user_error="⚠️ Анализ фото через Polza пока не подключён: цена изображений не настроена.")
 
     try:
         await limits_service.reserve(session, user.telegram_id, plan, category)

@@ -178,22 +178,25 @@ def api_list_kb(providers: list[tuple[int, str, str]], page: int, total_pages: i
     return b.as_markup()
 
 
-def provider_kb(provider_id: int, enabled: bool) -> InlineKeyboardMarkup:
+def provider_kb(provider_id: int, enabled: bool, polza: bool = False) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.button(text="🧪 Проверить подключение", callback_data=f"a:api:{provider_id}:test")
     b.button(
         text="⏸ Отключить" if enabled else "▶️ Включить",
         callback_data=f"a:api:{provider_id}:toggle",
     )
+    if polza:
+        b.button(text="🔑 Ввести ключ и подключить модели", callback_data=f"a:api:{provider_id}:polza_key")
+        b.button(text="🔄 Обновить каталог Polza", callback_data=f"a:api:{provider_id}:polza_sync")
     b.button(text="🤖 Модели провайдера", callback_data=f"a:api:{provider_id}:models")
     b.button(text="🗑 Удалить", callback_data=f"a:api:{provider_id}:del")
     b.button(text="⬅️ К реестру", callback_data="a:api")
-    b.adjust(1, 1, 1, 1, 1)
+    b.adjust(1)
     return b.as_markup()
 
 
 def models_admin_kb(
-    models: list[tuple[int, str, str]], page: int, total_pages: int
+    models: list[tuple[int, str, str]], page: int, total_pages: int, order: str = "default"
 ) -> InlineKeyboardMarkup:
     """models: (id, display, status)."""
     b = InlineKeyboardBuilder()
@@ -202,14 +205,16 @@ def models_admin_kb(
         b.button(text=f"{mark} {display}", callback_data=f"a:m:{mid}")
     nav = []
     if page > 0:
-        nav.append(("⬅️", f"a:models:{page - 1}"))
+        nav.append(("⬅️", f"a:models:{page - 1}:{order}"))
     if page < total_pages - 1:
-        nav.append(("➡️", f"a:models:{page + 1}"))
+        nav.append(("➡️", f"a:models:{page + 1}:{order}"))
     for text, data in nav:
         b.button(text=text, callback_data=data)
+    for label, sort in (("↕️ По умолчанию", "default"), ("🔤 Название", "name"), ("📥 Цена входа", "input"), ("📤 Цена выхода", "output")):
+        b.button(text=label, callback_data=f"a:models:0:{sort}")
     b.button(text="➕ Добавить модель", callback_data="a:m_add")
     b.button(text="⬅️ К панели", callback_data="a:dash")
-    b.adjust(1, 1, 2, 1, 1)
+    b.adjust(1)
     return b.as_markup()
 
 

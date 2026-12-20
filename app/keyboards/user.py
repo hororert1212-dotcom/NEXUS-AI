@@ -87,7 +87,7 @@ def chat_kb(model_label: str = "AUTO") -> InlineKeyboardMarkup:
 
 
 def models_list_kb(
-    entries: list[tuple[str, str, bool, bool]], page: int, total_pages: int
+    entries: list[tuple[str, str, bool, bool]], page: int, total_pages: int, order: str = "default"
 ) -> InlineKeyboardMarkup:
     """entries: (slug, display, usable, allowed)."""
     b = InlineKeyboardBuilder()
@@ -96,14 +96,16 @@ def models_list_kb(
         b.button(text=f"{mark} {display}", callback_data=f"c:pick:{slug}")
     nav = []
     if page > 0:
-        nav.append(("⬅️", f"c:models:{page - 1}"))
+        nav.append(("⬅️", f"c:models:{page - 1}:{order}"))
     if page < total_pages - 1:
-        nav.append(("➡️", f"c:models:{page + 1}"))
+        nav.append(("➡️", f"c:models:{page + 1}:{order}"))
     for text, data in nav:
         b.button(text=text, callback_data=data)
+    for label, sort in (("↕️ По умолчанию", "default"), ("🔤 Название", "name"), ("📥 Цена входа", "input"), ("📤 Цена выхода", "output")):
+        b.button(text=label, callback_data=f"c:models:0:{sort}")
     b.button(text="🤖 AUTO-выбор", callback_data="c:auto")
     b.button(text="⬅️ Назад", callback_data="m:chat")
-    b.adjust(1, 1, 1, 1, 1, 1, 2, 1, 1)
+    b.adjust(1)
     return b.as_markup()
 
 

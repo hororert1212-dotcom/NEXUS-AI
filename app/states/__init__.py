@@ -52,6 +52,8 @@ class AdminStates(StatesGroup):
     provider_name = State()
     provider_base_url = State()
     provider_key = State()
+    polza_key = State()
+    model_provider = State()
     model_slug = State()
     model_display = State()
     model_price_in = State()
