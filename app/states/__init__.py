@@ -65,3 +65,4 @@ class AdminStates(StatesGroup):
     model_price_out = State()
     model_allowed_plans = State()
     budget_value = State()
+    auto_delete_interval = State()

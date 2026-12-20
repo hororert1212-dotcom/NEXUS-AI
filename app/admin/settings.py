@@ -47,10 +47,14 @@ async def _screen(
         session, "stars_usd_rate", settings.stars_usd_rate
     )
     from app.services.payments import NC_PER_STAR
+    from app.services.message_cleanup import SETTING
+    cleanup_seconds = await settings_service.get_raw(session, SETTING)
+    cleanup_label = f"{cleanup_seconds} сек" if cleanup_seconds and cleanup_seconds.isdigit() and int(cleanup_seconds) > 0 else "выкл"
     text = (
         "⚙️ <b>Настройки системы</b>\n\n"
         f"💳 Платежи Stars: {'вкл' if payments else 'выкл'}\n"
         f"🎁 Пробный TRIAL (акция): {'вкл' if promo else 'выкл'}\n"
+        f"🧹 Автоудаление сообщений бота: {cleanup_label}\n"
         f"💵 Бюджет: {daily} $/день · {monthly} $/мес\n"
         f"💱 Курс Stars→USD: {rate}\n"
         f"🪙 Пополнение: 1 ⭐ = {NC_PER_STAR} NC (фиксированный курс)\n"
@@ -123,6 +127,55 @@ async def cb_set_promo(
     )
     await session.commit()
     await _screen(callback, session, user, settings)
+
+
+@router.callback_query(F.data == "a:set_autodelete")
+async def cb_set_autodelete(callback: CallbackQuery, user: User, settings: Settings, state: FSMContext) -> None:
+    if await ensure_admin(callback, user, settings, Permission.MANAGE_KEYS) is None:
+        return
+    if callback.message.chat.type != "private":
+        await callback.answer("Настройка доступна только в личном чате.", show_alert=True)
+        return
+    await state.set_state(AdminStates.auto_delete_interval)
+    await callback.answer()
+    await callback.message.answer(
+        "🧹 Автоудаление новых сообщений бота во всех личных чатах и группах.\n\n"
+        "Введите время, например: 30 сек, 5 мин или 2 ч (от 1 секунды до 47 часов). "
+        "0 — выключить и отменить ожидающие удаления; /cancel — отмена.\n\n"
+        "Сообщения пользователей и история в базе не удаляются. Таймер не продлевается при редактировании; "
+        "слишком короткий срок может удалить меню или текущий ответ. "
+        "Счета Telegram Stars и сообщения, отправленные другими способами, не затрагиваются. "
+        "Telegram может отказать в удалении, в том числе после 48 часов."
+    )
+
+
+@router.message(AdminStates.auto_delete_interval, F.text & ~F.text.startswith("/"))
+async def on_autodelete_interval(message: Message, session: "AsyncSession", user: User,
+                                 settings: Settings, state: FSMContext) -> None:
+    if not has_permission(user, settings, Permission.MANAGE_KEYS) or message.chat.type != "private":
+        await state.clear()
+        await message.answer("⛔ Настройка доступна владельцу в личном чате.")
+        return
+    from app.services.message_cleanup import SETTING, manager, parse_interval
+    try:
+        seconds = parse_interval(message.text or "")
+    except ValueError as exc:
+        await message.answer(f"❌ {exc}")
+        return
+    await settings_service.set_value(session, SETTING, seconds, user.telegram_id)
+    await log_action(session, user, settings, "setting_change", "settings", SETTING, f"seconds={seconds}")
+    await session.commit()
+    try:
+        await manager.configure(seconds)
+    except Exception:
+        await state.clear()
+        await message.answer("⚠️ Настройка сохранена, но применить её сейчас не удалось. Перезапустите бота и проверьте журнал.")
+        return
+    await state.clear()
+    if seconds:
+        await message.answer(f"✅ Автоудаление новых сообщений бота включено: через {seconds} сек. Старые сообщения не затронуты; ранее запланированные сохраняют свой срок.")
+    else:
+        await message.answer("✅ Автоудаление выключено; ожидающие удаления отменены. История диалогов не менялась.")
 
 
 # ------------------------------------------------------------- бюджеты

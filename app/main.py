@@ -30,6 +30,10 @@ async def on_startup(bot: Bot, settings: Settings, dispatcher: Dispatcher) -> No
     async with create_session() as session:
         await seed_database(session, settings)
 
+    # Таймер действует только для новых исходящих сообщений.
+    from app.services.message_cleanup import manager as cleanup_manager
+    await cleanup_manager.start(bot)
+
     # Уведомление владельцу: запуск / перезапуск
     from app.services import notifications
     from app.services.settings_service import get_raw, payments_enabled
@@ -80,6 +84,8 @@ async def on_shutdown(bot: Bot, dispatcher: Dispatcher) -> None:
     from app.services.queue import task_queue
 
     await task_queue.stop()
+    from app.services.message_cleanup import manager as cleanup_manager
+    await cleanup_manager.stop()
     from app.ai import registry
 
     registry.clear_adapters()
@@ -103,6 +109,8 @@ def create_app(settings: Optional[Settings] = None) -> tuple[Bot, Dispatcher]:
         token=settings.bot_token,
         default=DefaultBotProperties(parse_mode=None),
     )
+    from app.services.message_cleanup import manager as cleanup_manager
+    bot.session.middleware(cleanup_manager.middleware)
     dispatcher = Dispatcher(storage=MemoryStorage())
 
     # Middleware: сессия БД, регистрация, права, блокировки

@@ -300,12 +300,13 @@ def settings_admin_kb(
         text=f"🎁 Пробный TRIAL: {'вкл' if promo else 'выкл'}",
         callback_data="a:set_promo",
     )
+    b.button(text="🧹 Автоудаление сообщений бота", callback_data="a:set_autodelete")
     b.button(text="💵 Бюджеты", callback_data="a:set_budgets")
     b.button(text="💱 Курс Stars→USD", callback_data="a:set_rate")
     b.button(text="👁 Предпросмотр тарифа", callback_data="a:preview")
     b.button(text="🛡 Безопасность", callback_data="a:security")
     b.button(text="⬅️ К панели", callback_data="a:dash")
-    b.adjust(1, 1, 1, 1, 1, 1, 1)
+    b.adjust(1)
     return b.as_markup()
 
 

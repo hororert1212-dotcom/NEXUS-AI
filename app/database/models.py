@@ -702,3 +702,15 @@ class RequestQuota(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     period_end: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class PendingBotMessageDeletion(Base):
+    """Очередь удаления только сообщений, созданных самим ботом."""
+    __tablename__ = "pending_bot_message_deletions"
+    __table_args__ = (UniqueConstraint("chat_id", "message_id"), Index("ix_bot_deletion_due", "delete_after"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    delete_after: Mapped[datetime] = mapped_column(DateTime, nullable=False)
