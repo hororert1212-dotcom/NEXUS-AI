@@ -13,6 +13,11 @@ class SupportStates(StatesGroup):
     rating = State()
 
 
+class ModelSearchStates(StatesGroup):
+    """Ожидание названия модели для поиска в каталоге."""
+    waiting = State()
+
+
 class PhotoAskStates(StatesGroup):
     """Вопрос к ранее отправленному фото."""
     waiting = State()

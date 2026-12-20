@@ -87,7 +87,7 @@ def chat_kb(model_label: str = "AUTO") -> InlineKeyboardMarkup:
 
 
 def models_list_kb(
-    entries: list[tuple[int, str, bool, bool, bool]], page: int, total_pages: int, order: str = "default"
+    entries: list[tuple[int, str, bool, bool, bool]], page: int, total_pages: int, order: str = "default", group: str = "all", search_active: bool = False
 ) -> InlineKeyboardMarkup:
     """entries: (id, название, доступна, тариф разрешён, проверена)."""
     b = InlineKeyboardBuilder()
@@ -96,13 +96,18 @@ def models_list_kb(
         b.button(text=f"{mark} {display}", callback_data=f"c:pickid:{model_id}")
     nav = []
     if page > 0:
-        nav.append(("⬅️", f"c:models:{page - 1}:{order}"))
+        nav.append(("⬅️", f"c:models:{page - 1}:{order}:{group}"))
     if page < total_pages - 1:
-        nav.append(("➡️", f"c:models:{page + 1}:{order}"))
+        nav.append(("➡️", f"c:models:{page + 1}:{order}:{group}"))
     for text, data in nav:
         b.button(text=text, callback_data=data)
-    for label, sort in (("↕️ По умолчанию", "default"), ("🔤 Название", "name"), ("📥 Цена входа", "input"), ("📤 Цена выхода", "output")):
-        b.button(text=label, callback_data=f"c:models:0:{sort}")
+    for label, category in (("🌐 Все", "all"), ("💬 Текст", "chat"), ("💻 Код", "code"), ("🖼 Изображения", "image")):
+        b.button(text=label, callback_data=f"c:models:0:{order}:{category}")
+    b.button(text="🔎 Поиск по названию", callback_data=f"c:model_search:{order}:{group}")
+    if search_active:
+        b.button(text="✖️ Сбросить поиск", callback_data=f"c:model_reset:{order}:{group}")
+    for label, sort in (("⭐ Популярные в боте", "default"), ("🔤 Название", "name"), ("📥 Цена входа", "input"), ("📤 Цена выхода", "output")):
+        b.button(text=label, callback_data=f"c:models:0:{sort}:{group}")
     b.button(text="🤖 AUTO-выбор", callback_data="c:auto")
     b.button(text="⬅️ Назад", callback_data="m:chat")
     b.adjust(1)

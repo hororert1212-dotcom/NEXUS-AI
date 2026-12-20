@@ -9,6 +9,7 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject
 from aiogram.filters.state import StateFilter
+from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from app.ai import history as history_service
@@ -17,6 +18,7 @@ from app.config import Settings
 from app.database.models import User
 from app.keyboards.user import chat_kb, dialogs_list_kb, length_kb, models_list_kb
 from app.services import chat_service
+from app.states import ModelSearchStates
 from app.utils.text import split_message
 from app.utils.request_progress import STREAM_PART_LIMIT, run_with_progress
 
@@ -97,13 +99,20 @@ async def _show_chat(
         await event.answer(CHAT_HINT, reply_markup=markup)
 
 
+async def _finish_model_search(state: FSMContext | None) -> None:
+    if state is not None and await state.get_state() == ModelSearchStates.waiting.state:
+        await state.set_state(None)
+
+
 @router.callback_query(F.data == "m:chat")
 async def cb_chat(
     callback: CallbackQuery,
     session: "AsyncSession",
     user: User,
     settings: Settings,
+    state: FSMContext | None = None,
 ) -> None:
+    await _finish_model_search(state)
     await _show_chat(callback, session, user, settings)
 
 
@@ -143,6 +152,11 @@ async def cmd_models(message: Message, **kwargs) -> None:
     session = kwargs.get("session")
     user = kwargs.get("user")
     settings = kwargs.get("settings")
+    state = kwargs.get("state")
+    if state is not None:
+        if await state.get_state() == ModelSearchStates.waiting.state:
+            await state.set_state(None)
+        await state.update_data(model_search_query="")
     await _show_models(message, session, user, settings, page=0)
 
 
@@ -206,14 +220,29 @@ async def _show_models(
     settings: Settings,
     page: int,
     order: str = "default",
+    group: str = "all",
+    query: str = "",
 ) -> None:
     from app.services.limits import effective_plan
     from app.ai.model_sort import SORT_LABELS, sort_entries, availability_rank, verified_working
+    from app.ai.model_groups import GROUP_LABELS, groups_for_model, load_catalog_groups
     if order not in SORT_LABELS:
         order = "default"
+    if group not in GROUP_LABELS:
+        group = "all"
+    query = query.strip()[:80]
     plan = effective_plan(user, settings).value
     entries = await ai_router.list_for_user(session, plan, settings)
+    if query:
+        needle = query.casefold()
+        entries = [entry for entry in entries if needle in entry[0].display_name.casefold() or needle in entry[0].slug.casefold()]
+    if group != "all":
+        metadata = await load_catalog_groups(session)
+        entries = [entry for entry in entries if group in groups_for_model(entry[0], metadata)]
     entries = await sort_entries(session, entries, settings, order)
+    if order == "default":
+        # Популярность — только реальные успешные запросы пользователей этого бота.
+        entries.sort(key=lambda entry: -(entry[0].requests_total or 0))
     # Локально не настроенные тарифы нельзя отмечать доступными.
     from app.ai.pricing import PricingConfigurationError, is_polza, model_credit_rate
     checked_entries = []
@@ -236,7 +265,7 @@ async def _show_models(
     total_pages = max(1, (len(rows) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = max(0, min(page, total_pages - 1))
     chunk = rows[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
-    markup = models_list_kb(chunk, page, total_pages, order)
+    markup = models_list_kb(chunk, page, total_pages, order, group, bool(query))
     from app.ai.pricing import model_credit_rate
     from html import escape
     prices = []
@@ -257,9 +286,19 @@ async def _show_models(
             out_rate = model.price_out / (1000 * settings.usd_per_credit)
             label = f"{in_rate:g} / {out_rate:g} NC за 1000 входных / выходных"
         prices.append(f"• {escape(model.display_name)}: {label}")
+    if not prices:
+        prices.append("По вашему запросу модели не найдены.")
+    sort_label = "популярные в этом боте" if order == "default" else SORT_LABELS[order]
+    query_text = f" · поиск: <code>{escape(query)}</code>" if query else ""
+    group_note = ""
+    if group == "image":
+        group_note = "\n🖼 Для Polza поддержка фото только заявлена в каталоге; обработка фото через Polza пока отключена. Генерация картинок здесь не подключена."
+    elif group == "code":
+        group_note = "\n💻 Группа определяется по данным каталога или названию модели; качество кода не проверялось."
     text = (
-        f"🤖 <b>Выбор нейросети</b> · сортировка: {SORT_LABELS[order]}\n"
-        "Мощность: нет достоверного общего рейтинга. Цены Polza обновляются перед запросом.\n\n"
+        f"🤖 <b>Выбор нейросети</b> · {GROUP_LABELS[group]} · {sort_label}{query_text}\n"
+        f"Найдено: {len(entries)} · страница {page + 1}/{total_pages}{group_note}\n"
+        "Популярность рассчитана по успешным запросам этого бота, не по мировому рейтингу. Цены Polza проверяются перед запросом.\n\n"
         "🟢 — ранее ответила или проверена, ✅ — настроена, но не проверена, 🔒 — не входит в тариф, ⚙️ — недоступна.\n"
         "Все модели расходуют NC. AUTO сам выбирает модель и её тариф.\n"
         "Если провайдер не передал расход, используется приблизительная оценка.\n\n"
@@ -282,11 +321,59 @@ async def cb_models_page(
     session: "AsyncSession",
     user: User,
     settings: Settings,
+    state: FSMContext,
 ) -> None:
     parts = callback.data.split(":")
     page = int(parts[2]) if parts[2].isdigit() else 0
     order = parts[3] if len(parts) > 3 else "default"
-    await _show_models(callback, session, user, settings, page, order)
+    group = parts[4] if len(parts) > 4 else "all"
+    if await state.get_state() == ModelSearchStates.waiting.state:
+        await state.set_state(None)
+    data = await state.get_data()
+    await _show_models(callback, session, user, settings, page, order, group, data.get("model_search_query", ""))
+
+
+@router.callback_query(F.data.startswith("c:model_search:"))
+async def cb_model_search(callback: CallbackQuery, state: FSMContext) -> None:
+    if callback.message.chat.type != "private":
+        await callback.answer("Поиск доступен в личном чате", show_alert=True)
+        return
+    current = await state.get_state()
+    if current is not None and current != ModelSearchStates.waiting.state:
+        await callback.answer("Сначала завершите текущее действие или используйте /cancel", show_alert=True)
+        return
+    parts = callback.data.split(":")
+    from app.ai.model_sort import SORT_LABELS
+    from app.ai.model_groups import GROUP_LABELS
+    order = parts[2] if len(parts) > 2 and parts[2] in SORT_LABELS else "default"
+    group = parts[3] if len(parts) > 3 and parts[3] in GROUP_LABELS else "all"
+    await state.update_data(model_search_order=order, model_search_group=group)
+    await state.set_state(ModelSearchStates.waiting)
+    await callback.answer()
+    await callback.message.answer("🔎 Введите название модели или часть ID. Для отмены — /cancel.")
+
+
+@router.message(ModelSearchStates.waiting, F.text & ~F.text.startswith("/"))
+async def on_model_search(message: Message, state: FSMContext, session: "AsyncSession", user: User, settings: Settings) -> None:
+    query = (message.text or "").strip()
+    if not query or len(query) > 80:
+        await message.answer("Введите от 1 до 80 символов или /cancel.")
+        return
+    data = await state.get_data()
+    await state.update_data(model_search_query=query)
+    await state.set_state(None)
+    await _show_models(message, session, user, settings, 0, data.get("model_search_order", "default"), data.get("model_search_group", "all"), query)
+
+
+@router.callback_query(F.data.startswith("c:model_reset:"))
+async def cb_model_reset(callback: CallbackQuery, state: FSMContext, session: "AsyncSession", user: User, settings: Settings) -> None:
+    parts = callback.data.split(":")
+    order = parts[2] if len(parts) > 2 else "default"
+    group = parts[3] if len(parts) > 3 else "all"
+    await state.update_data(model_search_query="")
+    if await state.get_state() == ModelSearchStates.waiting.state:
+        await state.set_state(None)
+    await _show_models(callback, session, user, settings, 0, order, group)
 
 
 @router.callback_query(F.data.startswith("c:pick:") | F.data.startswith("c:pickid:"))
@@ -295,6 +382,7 @@ async def cb_pick_model(
     session: "AsyncSession",
     user: User,
     settings: Settings,
+    state: FSMContext | None = None,
 ) -> None:
     value = callback.data.split(":", 2)[2]
     from app.services.limits import effective_plan
@@ -327,6 +415,7 @@ async def cb_pick_model(
         )
         return
 
+    await _finish_model_search(state)
     dialog = await history_service.get_or_create_active(session, user)
     dialog.model_slug = model.slug
     await session.commit()
@@ -340,7 +429,9 @@ async def cb_auto_model(
     session: "AsyncSession",
     user: User,
     settings: Settings,
+    state: FSMContext | None = None,
 ) -> None:
+    await _finish_model_search(state)
     dialog = await history_service.get_or_create_active(session, user)
     dialog.model_slug = None
     await session.commit()

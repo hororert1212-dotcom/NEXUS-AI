@@ -168,6 +168,8 @@ async def sync_catalog(session, provider, catalog, updated_by):
             added.append(slug)
         else:
             updated.append(slug)
+        from app.ai.model_groups import catalog_groups
+        await set_value(session, f'polza_groups:{existing.id}', catalog_groups(raw), updated_by=updated_by)
         await set_value(session, f'polza_rub_in:{existing.id}', str(item.rate.input_rub_per_million), updated_by=updated_by)
         await set_value(session, f'polza_rub_out:{existing.id}', str(item.rate.output_rub_per_million), updated_by=updated_by)
     for slug in RECOMMENDED:
