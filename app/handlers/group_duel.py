@@ -31,6 +31,10 @@ router.callback_query.filter(F.message.chat.type.in_({"group", "supergroup"}))
 MAX_TURNS = 6
 MAX_OUTPUT = 400
 TOPIC_LIMIT = 500
+# Максимальное время одного сетевого вызова, даже если поток шлёт данные бесконечно.
+DUEL_TURN_TIMEOUT = 300.0
+# Сигналы хранятся только пока идёт запуск; другие участники не имеют к ним доступа.
+_active_duels: dict[tuple[int, int], tuple[str, asyncio.Event]] = {}
 # Номера приглашений не позволяют другим участникам случайно запустить AI-запрос ответом на них.
 _topic_prompts: dict[tuple[int, int], float] = {}
 
@@ -126,6 +130,18 @@ async def command_duel(message: Message, state: FSMContext, session=None, user: 
         await _begin(message, session, user, state)
 
 
+@router.message(Command("duel_stop"))
+async def command_duel_stop(message: Message, user: Optional[User] = None) -> None:
+    if not user or not message.from_user or message.from_user.is_bot or message.sender_chat:
+        return
+    active = _active_duels.get((message.chat.id, user.telegram_id))
+    if active is None:
+        await message.answer("У вас нет запущенного диалога в этой группе. Остановить диалог может его автор.")
+        return
+    active[1].set()
+    await message.answer("⏹ Останавливаю текущий запрос и следующие реплики. Завершённые ответы оплачиваются; резерв прерванного вернётся.")
+
+
 @router.callback_query(F.data == "duelnew")
 async def button_duel(callback: CallbackQuery, state: FSMContext, session=None, user: Optional[User] = None) -> None:
     if not session or not user or not callback.message:
@@ -173,8 +189,14 @@ async def duel_action(callback: CallbackQuery, state: FSMContext, session=None, 
         await callback.answer("Меню устарело или принадлежит другому участнику", show_alert=True)
         return
     if action == "stop" and current == DuelStates.running.state:
+        active = _active_duels.get((callback.message.chat.id, user.telegram_id))
+        if active is None or active[0] != token:
+            await callback.answer("Диалог уже завершён или перезапущен", show_alert=True)
+            return
+        active[1].set()
         await state.update_data(cancel_requested=True)
-        await callback.answer("Остановлю после текущего ответа", show_alert=True)
+        await callback.answer("Останавливаю запрос и следующие реплики", show_alert=True)
+        await callback.message.answer("⏹ Останавливаю диалог. Завершённые ответы оплачиваются; резерв прерванного запроса вернётся.")
         return
     if current == DuelStates.running.state:
         await callback.answer("Диалог уже запущен", show_alert=True)
@@ -273,7 +295,7 @@ async def duel_action(callback: CallbackQuery, state: FSMContext, session=None, 
             f"Подтвердите: {turns} реплик ({turns} отдельных запросов), "
             f"{first.display_name} ↔ {second.display_name}.\n"
             f"Тема: {data['topic']}\nNC будут списываться с баланса {payer}; лимиты — автора запуска. "
-            "Каждый запрос резервирует NC отдельно. Можно остановить после текущего ответа.\n"
+            "Каждый запрос резервирует NC отдельно. Остановить можно кнопкой или /duel_stop; провайдер может учесть частичную работу.\n"
             + ("🧠 До 6 сохранённых реплик этой группы будут переданы выбранным моделям и могут появиться в ответах; новые реплики сохранятся. Контекст увеличивает число входных токенов и может увеличить стоимость." if memory_enabled else "🧠 Память выключена: прежние реплики не используются и новые не сохраняются."),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode=None,
         )
@@ -320,17 +342,20 @@ async def _run_dialogue(message: Message, session, state: FSMContext, user: User
         return
     previous = await group_memory.previous_duel_turns(session, message.chat.id, user.telegram_id) if memory_enabled else []
     memory_text = "\n".join(f"Тема: {row.topic[:200]} · {row.speaker}: {row.content[:600]}" for row in previous)
-    await state.set_state(DuelStates.running)
-    await state.update_data(cancel_requested=False)
-    stop = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⏹ Остановить после ответа", callback_data=f"duel:{token}:stop")]])
+    cancel_event = asyncio.Event()
+    active_key = (message.chat.id, user.telegram_id)
+    _active_duels[active_key] = (token, cancel_event)
+    stop = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⏹ Остановить сейчас", callback_data=f"duel:{token}:stop")]])
     total = Decimal("0")
     transcript: list[tuple[int, str, str]] = []
     completed = 0
     try:
-        await message.answer(f"🤝 Начинаю диалог на {turns} реплик. Остановить может автор запуска.", reply_markup=stop)
+        await state.set_state(DuelStates.running)
+        await state.update_data(cancel_requested=False)
+        await message.answer(f"🤝 Начинаю диалог на {turns} реплик. Автор может остановить кнопкой или командой /duel_stop.", reply_markup=stop)
         for index in range(turns):
             current = await state.get_data()
-            if current.get("cancel_requested") or await _payer_mode(session, message.chat.id) != mode:
+            if cancel_event.is_set() or current.get("cancel_requested") or await _payer_mode(session, message.chat.id) != mode:
                 await message.answer("⏹ Диалог остановлен; новые запросы не отправляются.")
                 break
             selected = first if index % 2 == 0 else second
@@ -361,12 +386,16 @@ async def _run_dialogue(message: Message, session, state: FSMContext, user: User
                                             content=f"{name}: {answer}"))
             messages.append(ChatMessage(role="user", content="Ответь собеседнику по теме; не пиши его реплику за него."))
             await message.answer(f"🗣 Реплика {index + 1}/{turns}: {selected.display_name}", parse_mode=None)
+            if cancel_event.is_set():
+                await message.answer("⏹ Диалог остановлен; новые запросы не отправляются.")
+                break
             outcome = await run_with_progress(message,
                 lambda on_reserved, on_delta, on_estimate: chat_service.handle_text(
                     session, user, settings, prompt, kind="group_duel", preferred_slug=selected.slug,
                     require_preferred=True, stateless_messages=messages, payer_id=payer,
                     max_tokens=group_memory.DUEL_LENGTHS.get(length, MAX_OUTPUT),
-                    on_reserved=on_reserved, on_delta=on_delta, on_estimate=on_estimate),
+                    on_reserved=on_reserved, on_delta=on_delta, on_estimate=on_estimate,
+                    cancel_event=cancel_event, total_timeout=DUEL_TURN_TIMEOUT),
                 streaming=True)
             if not outcome.ok:
                 await message.answer(f"⚠️ Диалог остановлен: {outcome.user_error or 'ошибка запроса'}")
@@ -390,4 +419,6 @@ async def _run_dialogue(message: Message, session, state: FSMContext, user: User
             await message.answer(f"💳 {speaker_name}: −{outcome.credits_spent:g} NC{estimate_note}")
         await message.answer(f"🏁 Диалог завершён: {completed}/{turns} реплик, списано {total:g} NC.")
     finally:
+        if _active_duels.get(active_key, (None,))[0] == token:
+            _active_duels.pop(active_key, None)
         await state.clear()

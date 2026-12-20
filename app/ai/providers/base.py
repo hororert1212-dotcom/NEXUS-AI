@@ -11,6 +11,7 @@ from typing import Any, Optional, Union
 class ProviderErrorKind(str, Enum):
     AUTH = "auth"                # неверный/отсутствующий ключ
     TIMEOUT = "timeout"          # таймаут запроса
+    CANCELLED = "cancelled"      # пользователь остановил запрос
     RATE_LIMIT = "rate_limit"    # слишком много запросов
     QUOTA = "quota"              # исчерпана квота/баланс провайдера
     UNAVAILABLE = "unavailable"  # провайдер недоступен
@@ -27,6 +28,9 @@ USER_MESSAGES: dict[ProviderErrorKind, str] = {
     ProviderErrorKind.TIMEOUT: (
         "⏱ Модель не ответила вовремя (таймаут). "
         "Попробуйте ещё раз или выберите другую модель."
+    ),
+    ProviderErrorKind.CANCELLED: (
+        "⏹ Запрос остановлен. Резерв текущего запроса возвращён; провайдер может учесть уже выполненную работу."
     ),
     ProviderErrorKind.RATE_LIMIT: (
         "🚦 Провайдер временно ограничивает частоту запросов. "

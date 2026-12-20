@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -32,6 +34,34 @@ if TYPE_CHECKING:  # pragma: no cover
 logger = logging.getLogger(__name__)
 
 MAX_USER_TEXT = 8000  # символов, передаваемых провайдеру
+
+
+async def _cancellable_provider_call(call, cancel_event: Optional[asyncio.Event], total_timeout: Optional[float]):
+    """Отменяем только сетевой вызов, чтобы обычная ветка вернула резервы."""
+    if cancel_event is None and total_timeout is None:
+        return await call
+    if cancel_event is not None and cancel_event.is_set():
+        call.close()
+        raise ProviderError(ProviderErrorKind.CANCELLED, "stopped by user")
+    request = asyncio.ensure_future(call)
+    stopper = asyncio.create_task(cancel_event.wait()) if cancel_event is not None else None
+    try:
+        tasks = {request} | ({stopper} if stopper else set())
+        done, _ = await asyncio.wait(tasks, timeout=total_timeout, return_when=asyncio.FIRST_COMPLETED)
+        # Если результат и нажатие пришли одновременно, учитываем готовый ответ.
+        if request in done:
+            return await request
+        if stopper is not None and stopper in done:
+            raise ProviderError(ProviderErrorKind.CANCELLED, "stopped by user")
+        raise ProviderError(ProviderErrorKind.TIMEOUT, "total request deadline exceeded")
+    finally:
+        for task in (request, stopper):
+            if task is not None and not task.done():
+                task.cancel()
+        for task in (request, stopper):
+            if task is not None:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
 
 
 @dataclass
@@ -102,6 +132,8 @@ async def handle_text(
     stateless_messages: Optional[list[ChatMessage]] = None,
     require_preferred: bool = False,
     system_hint: Optional[str] = None,
+    cancel_event: Optional[asyncio.Event] = None,
+    total_timeout: Optional[float] = None,
 ) -> ChatOutcome:
     """Полный цикл текстового AI-запроса."""
     text = (text or "").strip()
@@ -233,12 +265,11 @@ async def handle_text(
         if provider.name == "ollama" and on_delta is not None and callable(getattr(adapter, "chat_stream", None)):
             chat_method = adapter.chat_stream
             stream_args["on_delta"] = report_delta
-        result = await chat_method(
-            model.slug,
-            messages,
-            max_tokens=max_tokens or settings.ai_default_max_tokens,
-            timeout=float(model.timeout_s or settings.request_timeout_s),
-            **stream_args,
+        result = await _cancellable_provider_call(
+            chat_method(model.slug, messages,
+                        max_tokens=max_tokens or settings.ai_default_max_tokens,
+                        timeout=float(model.timeout_s or settings.request_timeout_s), **stream_args),
+            cancel_event, total_timeout,
         )
     except ProviderError as exc:
         latency = (time.perf_counter() - start) * 1000

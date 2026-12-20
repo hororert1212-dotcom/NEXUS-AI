@@ -96,6 +96,43 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
             press = CallbackQuery(id='test-callback', from_user=author, chat_instance='test-chat', message=menu, data=data)
             await dp.feed_update(bot, Update(update_id=4, callback_query=press), settings=settings)
             assert any('Выберите модель' in text for text in bot.session.sent)
+
+            # Реальная маршрутизация aiogram: кнопка остановки приходит,
+            # пока callback запуска ожидает медленного провайдера.
+            from app.handlers import group_duel
+            state = dp.fsm.get_context(bot=bot, chat_id=-100123, user_id=settings.owner_id)
+            async with create_session() as session:
+                owner = await session.get(DBUser, settings.owner_id)
+                choices = await group_duel._available_models(session, owner, settings)
+                a, b = choices[:2]
+                aid, bid = a.id, b.id
+            await state.set_state(group_duel.DuelStates.setup)
+            await state.update_data(token='stoptest', turns=4, topic='Тема', model_a=aid, model_b=bid,
+                                    confirmed_payer_mode='sender', confirmed_a=aid, confirmed_b=bid,
+                                    confirmed_turns=4, confirmed_topic='Тема', confirmed_memory=True,
+                                    confirmed_length='standard')
+            entered = asyncio.Event()
+            cancelled = asyncio.Event()
+            class SlowAI:
+                async def chat(self, model, messages, **kwargs):
+                    entered.set()
+                    try:
+                        await asyncio.Event().wait()
+                    except asyncio.CancelledError:
+                        cancelled.set()
+                        raise
+            registry.get_adapter = lambda *args: SlowAI()
+            press_go = CallbackQuery(id='go', from_user=author, chat_instance='test-chat', message=menu, data='duel:stoptest:go')
+            pending = asyncio.create_task(dp.feed_update(bot, Update(update_id=6, callback_query=press_go), settings=settings))
+            await asyncio.wait_for(entered.wait(), 5)
+            stop_message = next(m for m in reversed(bot.session.messages) if m.reply_markup and any(
+                b.callback_data == 'duel:stoptest:stop' for row in m.reply_markup.inline_keyboard for b in row))
+            press_stop = CallbackQuery(id='stop', from_user=author, chat_instance='test-chat', message=stop_message, data='duel:stoptest:stop')
+            await asyncio.wait_for(dp.feed_update(bot, Update(update_id=7, callback_query=press_stop), settings=settings), 5)
+            await asyncio.wait_for(pending, 5)
+            assert cancelled.is_set()
+            assert any('0/4 реплик' in text for text in bot.session.sent)
+            assert await state.get_state() is None
             await bot.session.close()
             await dispose_db()
 

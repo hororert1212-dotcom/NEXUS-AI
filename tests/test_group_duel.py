@@ -268,3 +268,171 @@ async def test_turns_are_role_aware(session, user_factory, settings, fake_provid
     third = fake_provider.calls[2][1]
     transcript = [m for m in third if isinstance(m.content, str) and "тестовый ответ" in m.content]
     assert [m.role for m in transcript] == ["assistant", "user"]
+
+
+async def test_stop_button_cancels_inflight_request_and_refunds(session, user_factory, settings, monkeypatch):
+    import asyncio
+    from app.ai import registry
+    from app.database.models import User
+    from app.database.session import create_session
+
+    user = await user_factory(user_id=settings.owner_id, credits="1000")
+    await link_private_account(session, user.telegram_id)
+    choices = await group_duel._available_models(session, user, settings)
+    state = make_state(user.telegram_id)
+    await configure_state(state, *choices[:2], turns=4)
+    await session.commit()
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    class HungProvider:
+        calls = 0
+        async def chat(self, model, messages, **kwargs):
+            self.calls += 1
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+    provider = HungProvider()
+    monkeypatch.setattr(registry, "get_adapter", lambda *args: provider)
+    async with create_session() as run_session, create_session() as stop_session:
+        runner = await run_session.get(User, user.telegram_id)
+        stopper = await stop_session.get(User, user.telegram_id)
+        msg = make_message()
+        launch = SimpleNamespace(data="duel:abc123:go", message=msg, answer=AsyncMock())
+        task = asyncio.create_task(group_duel.duel_action(launch, state, run_session, runner, settings))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            stop = SimpleNamespace(data="duel:abc123:stop", message=msg, answer=AsyncMock())
+            await asyncio.wait_for(group_duel.duel_action(stop, state, stop_session, stopper, settings), 5)
+            await asyncio.wait_for(task, 5)
+            assert cancelled.is_set() and provider.calls == 1
+            assert "Останавливаю" in stop.answer.await_args.args[0]
+            assert any("0/4" in (call.args[0] if call.args else "") for call in msg.answer.await_args_list)
+            assert await state.get_state() is None
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+    await session.refresh(user)
+    assert Decimal(user.credits) == Decimal("1000")
+    stats = (await session.execute(select(RequestStat).where(RequestStat.kind == "group_duel"))).scalars().all()
+    assert len(stats) == 1 and stats[0].status == "error"
+
+
+async def test_duel_stop_command_only_affects_author(session, user_factory, settings, monkeypatch):
+    import asyncio
+    from app.ai import registry
+    from app.database.models import User
+    from app.database.session import create_session
+
+    author = await user_factory(user_id=settings.owner_id, credits="1000")
+    other = await user_factory(user_id=8255, credits="1000")
+    await link_private_account(session, author.telegram_id)
+    choices = await group_duel._available_models(session, author, settings)
+    state = make_state(author.telegram_id)
+    await configure_state(state, *choices[:2], turns=2)
+    await session.commit()
+    entered = asyncio.Event()
+    class HungProvider:
+        async def chat(self, model, messages, **kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+    monkeypatch.setattr(registry, "get_adapter", lambda *args: HungProvider())
+    async with create_session() as run_session:
+        runner = await run_session.get(User, author.telegram_id)
+        message = make_message()
+        task = asyncio.create_task(group_duel._run_dialogue(message, run_session, state, runner, settings, "abc123"))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            other_msg = make_message()
+            other_msg.from_user = SimpleNamespace(is_bot=False)
+            other_msg.sender_chat = None
+            await group_duel.command_duel_stop(other_msg, other)
+            assert "нет запущенного" in other_msg.answer.await_args.args[0] and not task.done()
+            owner_msg = make_message()
+            owner_msg.from_user = SimpleNamespace(is_bot=False)
+            owner_msg.sender_chat = None
+            await group_duel.command_duel_stop(owner_msg, author)
+            await asyncio.wait_for(task, 5)
+            assert "Останавливаю" in owner_msg.answer.await_args.args[0]
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+    await session.refresh(author)
+    assert Decimal(author.credits) == Decimal("1000")
+
+
+async def test_duel_absolute_timeout_refunds_and_does_not_launch_next(session, user_factory, settings, monkeypatch):
+    import asyncio
+    from app.ai import registry
+    user = await user_factory(user_id=settings.owner_id, credits="1000")
+    await link_private_account(session, user.telegram_id)
+    choices = await group_duel._available_models(session, user, settings)
+    state = make_state(user.telegram_id)
+    await configure_state(state, *choices[:2], turns=4)
+    await session.commit()
+    monkeypatch.setattr(group_duel, "DUEL_TURN_TIMEOUT", 0.03)
+    class HungProvider:
+        calls = 0
+        async def chat(self, model, messages, **kwargs):
+            self.calls += 1
+            await asyncio.Event().wait()
+    provider = HungProvider()
+    monkeypatch.setattr(registry, "get_adapter", lambda *args: provider)
+    message = make_message()
+    await asyncio.wait_for(group_duel._run_dialogue(message, session, state, user, settings, "abc123"), 3)
+    await session.refresh(user)
+    assert provider.calls == 1 and Decimal(user.credits) == Decimal("1000")
+    assert any("таймаут" in (call.args[0] if call.args else "").lower() for call in message.answer.await_args_list)
+    assert await state.get_state() is None
+
+
+async def test_stop_fourth_turn_preserves_completed_charges_and_memory(session, user_factory, settings, monkeypatch):
+    import asyncio
+    from app.ai import registry
+    from app.ai.providers.base import ChatResult, Usage
+    from app.database.models import GroupDuelMemory, User
+    from app.database.session import create_session
+    user = await user_factory(user_id=settings.owner_id, credits="1000")
+    await link_private_account(session, user.telegram_id)
+    choices = await group_duel._available_models(session, user, settings)
+    state = make_state(user.telegram_id)
+    await configure_state(state, *choices[:2], turns=6)
+    await session.commit()
+    entered = asyncio.Event()
+    class Provider:
+        calls = 0
+        async def chat(self, model, messages, **kwargs):
+            self.calls += 1
+            if self.calls == 4:
+                entered.set()
+                await asyncio.Event().wait()
+            return ChatResult(text="Реплика", usage=Usage(tokens_in=20, tokens_out=10), latency_ms=1)
+    provider = Provider()
+    monkeypatch.setattr(registry, "get_adapter", lambda *args: provider)
+    async with create_session() as run_session, create_session() as stop_session:
+        author = await run_session.get(User, user.telegram_id)
+        stopper = await stop_session.get(User, user.telegram_id)
+        message = make_message()
+        task = asyncio.create_task(group_duel._run_dialogue(message, run_session, state, author, settings, "abc123"))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            stop = SimpleNamespace(data="duel:abc123:stop", message=message, answer=AsyncMock())
+            await group_duel.duel_action(stop, state, stop_session, stopper, settings)
+            await asyncio.wait_for(task, 5)
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+    await session.refresh(user)
+    stats = (await session.execute(select(RequestStat).where(RequestStat.kind == "group_duel").order_by(RequestStat.id))).scalars().all()
+    assert [item.status for item in stats] == ["ok", "ok", "ok", "error"]
+    assert Decimal(user.credits) == Decimal("1000") - sum(item.credits for item in stats)
+    assert len((await session.execute(select(GroupDuelMemory).where(GroupDuelMemory.user_id == user.telegram_id))).scalars().all()) == 3
+    assert provider.calls == 4
+    assert any("3/6" in (call.args[0] if call.args else "") for call in message.answer.await_args_list)
