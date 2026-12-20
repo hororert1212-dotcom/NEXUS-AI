@@ -8,6 +8,7 @@ def setup_routers() -> Router:
     from app.handlers import (
         chat,
         documents,
+        groups,
         media,
         payments,
         profile,
@@ -36,6 +37,7 @@ def setup_routers() -> Router:
 
     root = Router(name="root")
     # Порядок важен: специфичные роутеры раньше общих
+    root.include_router(groups.router)        # изоляция групп до личных хендлеров
     root.include_router(payments.router)      # платежи, pre_checkout
     root.include_router(start.router)         # /start, меню
     root.include_router(chat.router)          # AI-чат

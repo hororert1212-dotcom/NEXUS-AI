@@ -21,7 +21,7 @@ from app.ai.providers.base import (
     ProviderErrorKind,
 )
 from app.config import Settings
-from app.database.models import AIModel, User
+from app.database.models import AIModel, Dialog, User
 from app.services import budgets, credits as credits_service
 from app.services import limits as limits_service
 from app.services import usage as usage_service
@@ -96,12 +96,17 @@ async def handle_text(
     max_user_text: int = MAX_USER_TEXT,
     on_reserved: Optional[Callable[[str, Decimal], None]] = None,
     on_delta: Optional[Callable[[str], None]] = None,
+    dialog_override: Optional[Dialog] = None,
+    payer_id: Optional[int] = None,
 ) -> ChatOutcome:
     """Полный цикл текстового AI-запроса."""
     text = (text or "").strip()
     if not text:
         return ChatOutcome(ok=False, user_error="Пустое сообщение.")
 
+    if dialog_override is not None and dialog_override.user_id != user.telegram_id:
+        return ChatOutcome(ok=False, user_error="Диалог недоступен.")
+    payer_id = payer_id if payer_id is not None else user.telegram_id
     plan = limits_service.effective_plan(user, settings).value
     task = capabilities.detect_task(text)
     model, provider, reason = await router.pick_model(
@@ -119,7 +124,7 @@ async def handle_text(
     await session.commit()  # фиксируем резерв до сетевого вызова
 
     # Резерв AI-кредитов (по оценке стоимости)
-    dialog = await history.get_or_create_active(session, user)
+    dialog = dialog_override or await history.get_or_create_active(session, user)
     messages = await history.build_messages(
         session, dialog, text[:max_user_text], settings.ai_max_history
     )
@@ -135,7 +140,7 @@ async def handle_text(
     if est_credits > 0:
         try:
             reserved_credits = await credits_service.reserve(
-                session, user.telegram_id, est_credits, reason=f"запрос {model.slug}"
+                session, payer_id, est_credits, reason=f"запрос {model.slug}, автор {user.telegram_id}"
             )
         except credits_service.InsufficientCredits:
             await limits_service.refund(session, user.telegram_id, category)
@@ -145,8 +150,8 @@ async def handle_text(
                 error_kind="insufficient_credits",
                 user_error=(
                     "🪙 Недостаточно AI-кредитов для этой модели.\n"
-                    f"Баланс: {user.credits} NC. Пополните подпиской "
-                    "или пополните баланс отдельно."
+                    + (f"Баланс: {user.credits} NC. Пополните подпиской или отдельно."
+                       if payer_id == user.telegram_id else "У плательщика недостаточно NC.")
                 ),
             )
         await session.commit()
@@ -157,7 +162,7 @@ async def handle_text(
     except budgets.BudgetExceeded as exc:
         if reserved_credits > 0:
             await credits_service.refund(
-                session, user.telegram_id, reserved_credits, "бюджет сервиса"
+                session, payer_id, reserved_credits, "бюджет сервиса"
             )
         await limits_service.refund(session, user.telegram_id, category)
         await session.commit()
@@ -178,7 +183,7 @@ async def handle_text(
     except request_quotas.QuotaExceeded:
         await limits_service.refund(session, user.telegram_id, category)
         if reserved_credits > 0:
-            await credits_service.refund(session, user.telegram_id, reserved_credits, "лимит запросов")
+            await credits_service.refund(session, payer_id, reserved_credits, "лимит запросов")
         await session.commit()
         return ChatOutcome(ok=False, error_kind="request_quota", user_error="⚡ Лимит запросов исчерпан на 5 часов.")
 
@@ -209,7 +214,7 @@ async def handle_text(
         await limits_service.refund(session, user.telegram_id, category)
         if reserved_credits > 0:
             await credits_service.refund(
-                session, user.telegram_id, reserved_credits, "ошибка провайдера"
+                session, payer_id, reserved_credits, "ошибка провайдера"
             )
         await usage_service.record_error(
             session,
@@ -245,7 +250,7 @@ async def handle_text(
     if reserved_credits > 0:
         spent = await credits_service.settle(
             session,
-            user.telegram_id,
+            payer_id,
             reserved_credits,
             actual_credits,
             reason=f"фактическое списание {model.slug}",
@@ -258,7 +263,7 @@ async def handle_text(
         await limits_service.refund(session, user.telegram_id, category)
         if spent > 0:
             await credits_service.refund(
-                session, user.telegram_id, spent, "пустой ответ модели"
+                session, payer_id, spent, "пустой ответ модели"
             )
         await usage_service.record_error(
             session,

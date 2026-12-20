@@ -52,8 +52,8 @@ class AuthMiddleware(BaseMiddleware):
                 text = (
                     f"⛔ Вы заблокированы до {until} UTC."
                 )
-                if user.blocked_reason:
-                    text += f"\nПричина: {user.blocked_reason}"
+                if user.block_reason:
+                    text += f"\nПричина: {user.block_reason}"
                 text += "\nОбжаловать можно через «🛟 Поддержка»."
                 await self._answer(event, text)
                 await session.commit()

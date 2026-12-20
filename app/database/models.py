@@ -353,6 +353,26 @@ class Dialog(Base):
     )
 
 
+class GroupSettings(Base):
+    """Настройки одной Telegram-группы; безопасные значения по умолчанию."""
+    __tablename__ = "group_settings"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    response_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="mention")
+    payer_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="sender")
+
+
+class GroupDialog(Base):
+    """Отдельный контекст каждого участника в каждой группе."""
+    __tablename__ = "group_dialogs"
+    __table_args__ = (UniqueConstraint("chat_id", "user_id", name="uq_group_dialog_chat_user"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.telegram_id", ondelete="CASCADE"), nullable=False)
+    dialog_id: Mapped[int] = mapped_column(Integer, ForeignKey("dialogs.id", ondelete="CASCADE"), nullable=False, unique=True)
+
+
 class DialogMessage(Base):
     __tablename__ = "dialog_messages"
     __table_args__ = (Index("ix_dialog_messages_dialog_id", "dialog_id", "id"),)

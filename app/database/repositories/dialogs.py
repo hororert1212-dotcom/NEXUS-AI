@@ -6,9 +6,9 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, exists, select
 
-from app.database.models import AIModel, Dialog, DialogMessage, User
+from app.database.models import AIModel, Dialog, DialogMessage, GroupDialog, User
 
 if TYPE_CHECKING:  # pragma: no cover
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,7 +49,7 @@ async def list_dialogs(
 ) -> list[Dialog]:
     stmt = (
         select(Dialog)
-        .where(Dialog.user_id == user_id)
+        .where(Dialog.user_id == user_id, ~exists().where(GroupDialog.dialog_id == Dialog.id))
         .order_by(Dialog.updated_at.desc())
         .limit(limit)
     )

@@ -48,6 +48,12 @@ async def switch_dialog(
     dialog = await session.get(Dialog, dialog_id)
     if dialog is None or dialog.user_id != user.telegram_id:
         return None
+    from app.database.models import GroupDialog
+    group_dialog = (await session.execute(
+        select(GroupDialog.id).where(GroupDialog.dialog_id == dialog.id).limit(1)
+    )).scalar_one_or_none()
+    if group_dialog is not None:
+        return None
     user.active_dialog_id = dialog.id
     await session.flush()
     return dialog
