@@ -101,6 +101,7 @@ async def handle_text(
     payer_id: Optional[int] = None,
     stateless_messages: Optional[list[ChatMessage]] = None,
     require_preferred: bool = False,
+    system_hint: Optional[str] = None,
 ) -> ChatOutcome:
     """Полный цикл текстового AI-запроса."""
     text = (text or "").strip()
@@ -136,7 +137,10 @@ async def handle_text(
             session, dialog, text[:max_user_text], settings.ai_max_history
         )
     else:
-        messages = stateless_messages
+        messages = list(stateless_messages)
+    if system_hint:
+        messages.insert(1 if messages and messages[0].role == "system" else 0,
+                        ChatMessage(role="system", content=system_hint[:1000]))
     est_in = sum(
         pricing.estimate_tokens(m.content if isinstance(m.content, str) else "")
         for m in messages

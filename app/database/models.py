@@ -378,6 +378,31 @@ class GroupModelSetting(Base):
     model_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("ai_models.id", ondelete="SET NULL"), nullable=True)
 
 
+class GroupPreferences(Base):
+    """Личные параметры работы в группах; не меняют личные диалоги."""
+    __tablename__ = "group_preferences"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.telegram_id", ondelete="CASCADE"), primary_key=True)
+    model_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("ai_models.id", ondelete="SET NULL"), nullable=True)
+    style: Mapped[str] = mapped_column(String(16), nullable=False, default="normal")
+    length: Mapped[str] = mapped_column(String(16), nullable=False, default="standard")
+    memory_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class GroupDuelMemory(Base):
+    """Ограниченная память участника о диалогах моделей в одной группе."""
+    __tablename__ = "group_duel_memory"
+    __table_args__ = (Index("ix_group_duel_memory_owner", "chat_id", "user_id", "id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.telegram_id", ondelete="CASCADE"), nullable=False)
+    topic: Mapped[str] = mapped_column(String(500), nullable=False)
+    speaker: Mapped[str] = mapped_column(String(120), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class GroupDialog(Base):
     """Отдельный контекст каждого участника в каждой группе."""
     __tablename__ = "group_dialogs"

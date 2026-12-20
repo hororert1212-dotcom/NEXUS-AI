@@ -72,6 +72,10 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
             author = User(id=settings.owner_id, is_bot=False, first_name='User')
             private = Message(message_id=1, date=datetime.now(timezone.utc), chat=Chat(id=settings.owner_id, type='private'), from_user=author, text='/start')
             await dp.feed_update(bot, Update(update_id=1, message=private), settings=settings)
+            private_menu = bot.session.messages[-1]
+            group_prefs = CallbackQuery(id='prefs', from_user=author, chat_instance='private', message=private_menu, data='gp:home')
+            await dp.feed_update(bot, Update(update_id=5, callback_query=group_prefs), settings=settings)
+            assert any('Настройки для групп' in text for text in bot.session.sent)
             async with create_session() as session:
                 assert await session.get(GroupAccountLink, settings.owner_id)
                 owner = await session.get(DBUser, settings.owner_id)

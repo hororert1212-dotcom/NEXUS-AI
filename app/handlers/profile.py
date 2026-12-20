@@ -186,8 +186,15 @@ async def cb_delete_data(
 
     from app.database.repositories import dialogs as dialogs_repo
 
-    removed = await dialogs_repo.delete_user_dialogs(session, user.telegram_id)
-    await session.commit()
+    from app.handlers.groups import _group_lock
+
+    lock = _group_lock(0, user.telegram_id)
+    if lock.locked():
+        await callback.answer("Сначала дождитесь завершения групповых запросов.", show_alert=True)
+        return
+    async with lock:
+        removed = await dialogs_repo.delete_user_dialogs(session, user.telegram_id)
+        await session.commit()
     await _edit(
         callback,
         f"✅ Удалено диалогов: {removed}.\nИстория вашей переписки с ИИ стёрта.",

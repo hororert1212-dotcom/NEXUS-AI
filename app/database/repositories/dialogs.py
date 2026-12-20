@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Optional
 
 from sqlalchemy import delete, exists, select
 
-from app.database.models import AIModel, Dialog, DialogMessage, GroupDialog, User
+from app.database.models import AIModel, Dialog, DialogMessage, GroupDialog, GroupDuelMemory, User
 
 if TYPE_CHECKING:  # pragma: no cover
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -123,6 +123,7 @@ async def delete_user_dialogs(session: "AsyncSession", user_id: int) -> int:
         await session.execute(
             delete(DialogMessage).where(DialogMessage.dialog_id.in_(list(dialog_ids)))
         )
+    await session.execute(delete(GroupDuelMemory).where(GroupDuelMemory.user_id == user_id))
     await session.execute(delete(Dialog).where(Dialog.user_id == user_id))
     from app.database.models import User
 

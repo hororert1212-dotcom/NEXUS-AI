@@ -10,6 +10,7 @@ def setup_routers() -> Router:
         documents,
         groups,
         group_duel,
+        group_preferences,
         media,
         payments,
         profile,
@@ -49,6 +50,7 @@ def setup_routers() -> Router:
     root.include_router(subscriptions.router) # подписки
     root.include_router(support.router)       # поддержка (пользователь)
     root.include_router(profile.router)       # профиль, лимиты
+    root.include_router(group_preferences.router) # личные параметры групп
     root.include_router(user_settings.router) # настройки пользователя
     # Администрирование
     root.include_router(dashboard.router)

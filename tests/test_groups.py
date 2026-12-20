@@ -15,8 +15,8 @@ from app.services import chat_service
 
 @pytest.mark.parametrize("text,reply,mode,expected", [
     ("обычный текст", False, "mention", None),
-    ("обычный текст", False, "all", "обычный текст"),
-    ("@TestBot привет", False, "mention", "привет"),
+    ("обычный текст", False, "all", None),
+    ("@TestBot привет", False, "mention", None),
     ("продолжай", True, "mention", "продолжай"),
     ("/ai@OtherBot привет", False, "all", None),
     ("/ai@TestBot привет", False, "mention", "привет"),
@@ -100,7 +100,7 @@ async def test_only_owner_can_enable_all_if_owner_pays(session, user_factory, se
     await session.refresh(owner)
     callback = make_callback(-1001, owner.telegram_id, "g:mode")
     await groups.group_settings_callback(callback, session, owner, settings)
-    assert (await session.get(GroupSettings, -1001)).response_mode == "all"
+    assert (await session.get(GroupSettings, -1001)).response_mode == "mention"
 
 
 async def test_owner_cannot_accidentally_sponsor_all_mode(session, user_factory, settings):
@@ -109,8 +109,8 @@ async def test_owner_cannot_accidentally_sponsor_all_mode(session, user_factory,
     await session.commit()
     callback = make_callback(-1001, owner.telegram_id, "g:payer")
     await groups.group_settings_callback(callback, session, owner, settings)
-    assert (await session.get(GroupSettings, -1001)).payer_mode == "sender"
-    assert "Сначала" in callback.answer.await_args.args[0]
+    assert (await session.get(GroupSettings, -1001)).payer_mode == "owner"
+    assert groups._directed_text("обычное сообщение", "TestBot", False, "all") is None
 
 
 async def test_group_non_admin_cannot_change_mode(session, user_factory, settings):

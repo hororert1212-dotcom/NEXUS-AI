@@ -232,9 +232,10 @@ def settings_kb(mute: bool, notify: bool) -> InlineKeyboardMarkup:
         text=f"🔔 Лимиты: {'вкл' if notify else 'выкл'}",
         callback_data="u:notify",
     )
+    b.button(text="👥 В группах", callback_data="gp:home")
     b.button(text="🗑 Удалить мои данные", callback_data="u:deldata")
     b.button(text="⬅️ Назад", callback_data="m:menu")
-    b.adjust(1, 1, 1, 1)
+    b.adjust(1)
     return b.as_markup()
 
 

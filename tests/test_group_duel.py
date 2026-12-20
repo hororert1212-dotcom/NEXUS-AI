@@ -21,7 +21,7 @@ async def configure_state(state, first, second, *, mode="sender", turns=2, topic
     await state.set_state(group_duel.DuelStates.setup)
     await state.update_data(token="abc123", turns=turns, topic=topic, model_a=first.id, model_b=second.id,
                             confirmed_payer_mode=mode, confirmed_a=first.id, confirmed_b=second.id,
-                            confirmed_turns=turns, confirmed_topic=topic)
+                            confirmed_turns=turns, confirmed_topic=topic, confirmed_memory=True, confirmed_length="standard")
 
 
 def make_message():
@@ -41,7 +41,7 @@ async def test_two_models_dialogue_billed_per_turn_without_private_history(sessi
     message = make_message()
     await group_duel._run_dialogue(message, session, state, owner, settings, "abc123")
     assert [call[0] for call in fake_provider.calls] == [first.slug, second.slug]
-    assert "Предыдущие реплики" in fake_provider.calls[1][1][-1].content
+    assert any("тестовый ответ" in m.content for m in fake_provider.calls[1][1] if isinstance(m.content, str))
     assert (await session.execute(select(DialogMessage))).scalars().all() == []
     stats = (await session.execute(select(RequestStat).where(RequestStat.kind == "group_duel"))).scalars().all()
     assert len(stats) == 2 and all(row.credits > 0 for row in stats)
@@ -211,3 +211,60 @@ async def test_double_click_cannot_launch_twice(session, user_factory, settings,
         await asyncio.gather(group_duel.duel_action(first, state, first_session, one, settings),
                              group_duel.duel_action(second, state, second_session, two, settings))
     assert provider.calls == 2  # два хода одного запуска, не четыре
+
+
+async def test_duel_memory_reused_only_for_same_user_and_group(session, user_factory, settings, fake_provider):
+    from app.database.models import GroupDuelMemory
+    user = await user_factory(user_id=settings.owner_id, credits="1000")
+    await link_private_account(session, user.telegram_id)
+    choices = await group_duel._available_models(session, user, settings)
+    state = make_state(user.telegram_id)
+    await configure_state(state, *choices[:2], topic="Старая тема")
+    await session.commit()
+    message = make_message()
+    await group_duel._run_dialogue(message, session, state, user, settings, "abc123")
+    saved = (await session.execute(select(GroupDuelMemory).where(GroupDuelMemory.user_id == user.telegram_id))).scalars().all()
+    assert len(saved) == 2
+    await configure_state(state, *choices[:2], topic="Новая тема")
+    await group_duel._run_dialogue(message, session, state, user, settings, "abc123")
+    new_first_messages = fake_provider.calls[2][1]
+    assert any("Старая тема" in m.content and "тестовый ответ" in m.content for m in new_first_messages if m.role == "user" and isinstance(m.content, str))
+    # Следующий запуск другого группового чата не получает контекст первого.
+    other_state = make_state(user.telegram_id, chat_id=-5101)
+    await configure_state(other_state, *choices[:2], topic="Независимая тема")
+    other_message = make_message()
+    other_message.chat.id = -5101
+    await group_duel._run_dialogue(other_message, session, other_state, user, settings, "abc123")
+    assert all("Старая тема" not in m.content for m in fake_provider.calls[4][1] if isinstance(m.content, str))
+
+
+async def test_disabled_memory_not_read_or_written(session, user_factory, settings, fake_provider):
+    from app.database.models import GroupDuelMemory, GroupPreferences
+    from app.services.group_memory import save_duel_turn
+    user = await user_factory(user_id=settings.owner_id, credits="1000")
+    await link_private_account(session, user.telegram_id)
+    session.add(GroupPreferences(user_id=user.telegram_id, memory_enabled=False, style="normal", length="standard"))
+    await save_duel_turn(session, -5100, user.telegram_id, "Старый секрет", "A", "сохранённый контекст")
+    await session.commit()
+    choices = await group_duel._available_models(session, user, settings)
+    state = make_state(user.telegram_id)
+    await configure_state(state, *choices[:2], topic="Текущая тема")
+    await state.update_data(confirmed_memory=False)
+    await group_duel._run_dialogue(make_message(), session, state, user, settings, "abc123")
+    assert len(fake_provider.calls) == 2
+    assert all("Старый секрет" not in m.content for call in fake_provider.calls for m in call[1] if isinstance(m.content, str))
+    stored = (await session.execute(select(GroupDuelMemory).where(GroupDuelMemory.user_id == user.telegram_id))).scalars().all()
+    assert len(stored) == 1 and stored[0].topic == "Старый секрет"
+
+
+async def test_turns_are_role_aware(session, user_factory, settings, fake_provider):
+    user = await user_factory(user_id=settings.owner_id, credits="1000")
+    await link_private_account(session, user.telegram_id)
+    choices = await group_duel._available_models(session, user, settings)
+    state = make_state(user.telegram_id)
+    await configure_state(state, *choices[:2], turns=4)
+    await session.commit()
+    await group_duel._run_dialogue(make_message(), session, state, user, settings, "abc123")
+    third = fake_provider.calls[2][1]
+    transcript = [m for m in third if isinstance(m.content, str) and "тестовый ответ" in m.content]
+    assert [m.role for m in transcript] == ["assistant", "user"]
