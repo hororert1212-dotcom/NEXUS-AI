@@ -19,6 +19,7 @@ def setup_routers() -> Router:
         subscriptions,
         support,
         vision,
+        voice,
     )
     from app.admin import (
         audit,
@@ -46,6 +47,7 @@ def setup_routers() -> Router:
     root.include_router(chat.router)          # AI-чат
     root.include_router(vision.router)        # фото
     root.include_router(documents.router)     # документы
+    root.include_router(voice.router)         # голосовые вне сценариев поддержки
     root.include_router(media.router)         # генерации (в разработке)
     root.include_router(subscriptions.router) # подписки
     root.include_router(support.router)       # поддержка (пользователь)

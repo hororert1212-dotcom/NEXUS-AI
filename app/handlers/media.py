@@ -1,7 +1,7 @@
 """Разделы генераций (фото, видео, музыка, звуки, 3D, голос).
 
-В прототипе этапа 1 эти интеграции ещё не подключены — разделы честно
-сообщают о статусе «в разработке» и не имитируют результаты.
+Пока медиаинтеграции не подключены, разделы сообщают о статусе «в разработке».
+Голосовые могут обрабатываться локальным STT при настройке владельцем.
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ def _make_handler(key: str):
                'm:s3d': '🧊 3D генерациясы', 'm:voice': '🎙 Дауыс: дыбыстау және тану'},
     }
 
-    async def handler(callback: CallbackQuery, session, user) -> None:
+    async def handler(callback: CallbackQuery, session, user, settings=None) -> None:
         from app.services.interface_language import language
         lang = await language(session, user.telegram_id)
         if lang == 'ru':
@@ -70,6 +70,20 @@ def _make_handler(key: str):
             body = {'en': 'This feature is planned for stage 2 and is not implemented yet. Results are not simulated.',
                     'kk': 'Бұл функция 2-кезеңге жоспарланған және әлі іске асырылмаған. Нәтижелер имитацияланбайды.'}[lang]
             text = f"🟠 <b>{titles[lang][key]}</b>\n\n{body}"
+        if key == 'm:voice' and settings is not None:
+            from app.services.local_speech import configured
+            if configured(settings):
+                text = {
+                    'ru': '🎙 <b>Распознавание голоса</b>\n\nОтправьте голосовое в личный чат: бот вернёт локально распознанный текст. До 2 минут и 10 МБ. Списывается один запрос лимита сообщений, NC не списываются. Текст автоматически не отправляется в AI-чат; возможны ошибки. Озвучка пока не подключена.',
+                    'en': '🎙 <b>Speech recognition</b>\n\nSend a voice message privately to receive a local transcription. Up to 2 minutes and 10 MB. Uses one message-limit request, no NC. Text is not sent to AI chat automatically; errors are possible. Speech generation is not connected yet.',
+                    'kk': '🎙 <b>Сөйлеуді тану</b>\n\nЖеке чатқа дауыс хабарламасын жіберіңіз: мәтін жергілікті танылады. 2 минутқа және 10 МБ-қа дейін. Бір хабарлама лимиті жұмсалады, NC алынбайды. Мәтін ЖИ чатына автоматты жіберілмейді; қателер болуы мүмкін. Дыбыстау әлі қосылмаған.',
+                }[lang]
+            else:
+                text = {
+                    'ru': '🎙 <b>Распознавание голоса</b>\n\nЛокальное распознавание можно подключить на компьютере владельца через whisper.cpp и FFmpeg, но сейчас оно не настроено. Озвучка пока не подключена. NC не списываются.',
+                    'en': '🎙 <b>Speech recognition</b>\n\nLocal transcription can be configured on the owner’s computer using whisper.cpp and FFmpeg, but it is not configured now. Speech generation is not connected yet. No NC are charged.',
+                    'kk': '🎙 <b>Сөйлеуді тану</b>\n\nЖергілікті тануды иесінің компьютерінде whisper.cpp және FFmpeg арқылы баптауға болады, бірақ қазір бапталмаған. Дыбыстау әлі қосылмаған. NC алынбайды.',
+                }[lang]
         try:
             await callback.message.edit_text(text, reply_markup=planned_feature_kb(lang), parse_mode='HTML')
         except TelegramBadRequest as exc:

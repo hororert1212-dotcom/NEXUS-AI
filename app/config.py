@@ -62,6 +62,12 @@ class Settings(BaseSettings):
     max_doc_mb: int = 20
     max_doc_chars: int = 40000
 
+    # --- Локальное распознавание голосовых (по умолчанию выключено) ---
+    stt_enabled: bool = False
+    stt_whisper_cli: str = "whisper-cli"
+    stt_whisper_model: str = ""
+    stt_ffmpeg: str = "ffmpeg"
+
     # --- Поддержка ---
     support_stale_hours: int = 12
     support_max_open_per_day: int = 3
