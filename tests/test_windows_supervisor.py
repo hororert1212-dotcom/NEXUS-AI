@@ -66,3 +66,36 @@ def test_windows_uses_separate_group_and_ctrl_break_handler():
     assert 'signal.CTRL_BREAK_EVENT' in supervisor
     assert 'signal.signal(signal.SIGBREAK' in main
     assert 'signal.raise_signal(signal.SIGINT)' in main
+
+
+def test_control_shortcuts_use_virtual_keys_independent_of_keyboard_language():
+    from scripts.windows_supervisor import action_for_key
+    ctrl = 0x0008
+    assert action_for_key(True, 0x43, ctrl) == 'stop'
+    assert action_for_key(True, 0x50, ctrl) == 'restart'
+    assert action_for_key(True, 0x42, ctrl) == 'exit'
+    assert action_for_key(False, 0x43, ctrl) is None
+    assert action_for_key(True, 0x43, 0) is None
+    assert action_for_key(True, 0x42, ctrl | 0x0001) is None  # AltGr не команда
+
+
+def test_shortcut_commands_stop_restart_and_safe_exit():
+    from scripts.windows_supervisor import perform_action
+    supervisor = Mock()
+    supervisor.stop.return_value = True
+    assert not perform_action(supervisor, 'stop')
+    supervisor.stop.assert_called_once()
+    assert not perform_action(supervisor, 'restart')
+    supervisor.restart.assert_called_once()
+    supervisor.stop.return_value = False
+    assert not perform_action(supervisor, 'exit')
+    supervisor.stop.return_value = True
+    assert perform_action(supervisor, 'exit')
+
+
+def test_windows_console_control_temporarily_disables_processed_ctrl_c():
+    root = Path(__file__).resolve().parents[1]
+    text = (root / 'scripts/windows_supervisor.py').read_text(encoding='utf-8')
+    assert 'ReadConsoleInputW' in text
+    assert 'mode.value & ~0x0001' in text
+    assert 'kernel.SetConsoleMode(handle, mode.value)' in text

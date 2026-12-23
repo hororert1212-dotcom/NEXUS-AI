@@ -125,7 +125,7 @@ try {
     & $python (Join-Path $root 'scripts\windows_supervisor.py')
     $botExit = $LASTEXITCODE
     Write-Host "Управление ботом завершено (код $botExit)."
-    Pause-Window
+    if ($botExit -ne 0) { Pause-Window }
     exit $botExit
 } catch {
     Write-Host "❌ $($_.Exception.Message)"

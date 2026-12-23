@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 from threading import Thread
+from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parent.parent
 STOP_TIMEOUT = 30
@@ -65,31 +66,123 @@ class BotSupervisor:
         return self.start() if self.stop() else False
 
 
-def main() -> int:
-    supervisor = BotSupervisor([sys.executable, str(ROOT / 'main.py')])
-    supervisor.start()
-    print('Команды: Р — перезапустить, С — остановить, В — выйти. После команды нажмите Enter.', flush=True)
+def action_for_key(key_down: bool, virtual_key: int, modifiers: int) -> str | None:
+    """Физические клавиши C/P/B с Ctrl; не зависит от языка раскладки."""
+    ctrl = 0x0004 | 0x0008  # RIGHT_CTRL_PRESSED, LEFT_CTRL_PRESSED
+    alt = 0x0001 | 0x0002   # RIGHT_ALT_PRESSED, LEFT_ALT_PRESSED (включая AltGr)
+    if not key_down or not modifiers & ctrl or modifiers & alt:
+        return None
+    return {0x43: 'stop', 0x50: 'restart', 0x42: 'exit'}.get(virtual_key)
+
+
+def perform_action(supervisor: BotSupervisor, action: str) -> bool:
+    """Возвращает True только когда можно безопасно выйти из управления."""
+    if action == 'restart':
+        supervisor.restart()
+    elif action == 'stop':
+        if supervisor.stop():
+            print('Бот остановлен.', flush=True)
+    elif action == 'exit':
+        return supervisor.stop()
+    return False
+
+
+@contextmanager
+def windows_console_reader():
+    """Читает события клавиатуры Windows, не отправляя Ctrl+C оболочке.
+
+    Режим ввода общий для окна консоли, поэтому исходное значение всегда
+    восстанавливается при штатном выходе и исключениях.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class Character(ctypes.Union):
+        _fields_ = [('unicode', wintypes.WCHAR), ('ascii', ctypes.c_char)]
+
+    class KeyEvent(ctypes.Structure):
+        _fields_ = [('down', wintypes.BOOL), ('repeat', wintypes.WORD),
+                    ('virtual_key', wintypes.WORD), ('scan', wintypes.WORD),
+                    ('char', Character), ('modifiers', wintypes.DWORD)]
+
+    class EventUnion(ctypes.Union):
+        _fields_ = [('key', KeyEvent), ('padding', ctypes.c_byte * 16)]
+
+    class InputRecord(ctypes.Structure):
+        _fields_ = [('type', wintypes.WORD), ('event', EventUnion)]
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetStdHandle.argtypes = [wintypes.DWORD]
+    kernel.GetStdHandle.restype = wintypes.HANDLE
+    kernel.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel.GetConsoleMode.restype = wintypes.BOOL
+    kernel.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.SetConsoleMode.restype = wintypes.BOOL
+    kernel.ReadConsoleInputW.argtypes = [wintypes.HANDLE, ctypes.POINTER(InputRecord),
+                                        wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    kernel.ReadConsoleInputW.restype = wintypes.BOOL
+    handle = kernel.GetStdHandle(wintypes.DWORD(-10).value)  # STD_INPUT_HANDLE
+    mode = wintypes.DWORD()
+    if not kernel.GetConsoleMode(handle, ctypes.byref(mode)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    # ENABLE_PROCESSED_INPUT=1: без отключения Ctrl+C получат и Python, и PowerShell.
+    if not kernel.SetConsoleMode(handle, mode.value & ~0x0001):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        def read_action() -> str | None:
+            record, count = InputRecord(), wintypes.DWORD()
+            if not kernel.ReadConsoleInputW(handle, ctypes.byref(record), 1, ctypes.byref(count)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if not count.value or record.type != 0x0001:  # KEY_EVENT
+                return None
+            key = record.event.key
+            return action_for_key(bool(key.down), key.virtual_key, key.modifiers)
+        yield read_action
+    finally:
+        if not kernel.SetConsoleMode(handle, mode.value):
+            print('⚠ Не удалось восстановить режим консоли. Закройте и откройте окно заново.', flush=True)
+
+
+def fallback_loop(supervisor: BotSupervisor) -> int:
+    """Запасной ввод, если запущены не в настоящей консоли Windows."""
+    print('Комбинации Ctrl недоступны в этом терминале. Команды: Р — перезапустить, С — остановить, В — выйти; затем Enter.', flush=True)
     while True:
         try:
             command = input('Команда: ').strip().lower()
         except KeyboardInterrupt:
-            print('\nИспользуйте Р для перезапуска или В для выхода.', flush=True)
+            print('\nДля выхода введите В и нажмите Enter.', flush=True)
             continue
         except EOFError:
             if supervisor.stop():
                 return 0
             print('❌ Консоль недоступна, а бот ещё работает. Остановите его вручную.', flush=True)
             return 1
-        if command in ('р', 'r'):
-            supervisor.restart()
-        elif command in ('с', 's'):
-            if supervisor.stop():
-                print('Введите Р для запуска или В для выхода.', flush=True)
-        elif command in ('в', 'v', 'q'):
-            if supervisor.stop():
-                return 0
-        elif command:
+        action = {'р': 'restart', 'r': 'restart', 'с': 'stop', 's': 'stop',
+                  'в': 'exit', 'v': 'exit', 'q': 'exit'}.get(command)
+        if action and perform_action(supervisor, action):
+            return 0
+        if command and not action:
             print('Введите Р — перезапуск, С — остановка, В — выход.', flush=True)
+
+
+def main() -> int:
+    supervisor = BotSupervisor([sys.executable, str(ROOT / 'main.py')])
+    if os.name != 'nt':
+        supervisor.start()
+        return fallback_loop(supervisor)
+    try:
+        with windows_console_reader() as read_action:
+            supervisor.start()
+            print('Ctrl+C — остановить, Ctrl+P — перезапустить, Ctrl+B — остановить и выйти. Enter не нужен.', flush=True)
+            while True:
+                action = read_action()
+                if action and perform_action(supervisor, action):
+                    return 0
+    except OSError as exc:
+        print(f'⚠ Не удалось использовать сочетания клавиш: {exc}', flush=True)
+        if supervisor.process is None:
+            supervisor.start()
+        return fallback_loop(supervisor)
 
 
 if __name__ == '__main__':
