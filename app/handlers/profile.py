@@ -46,6 +46,8 @@ async def show_profile(
     sub = await payments_repo.get_active_subscription(session, user.telegram_id)
     time_left = subs_service.format_time_left(user.plan_expires_at)
     balance = user.credits
+    from app.services.display_currency import format_balance
+    balance_display = await format_balance(session, user.telegram_id, balance)
 
     text = (
         "👤 <b>Профиль</b>\n\n"
@@ -54,7 +56,7 @@ async def show_profile(
         f"🆔 <code>{user.telegram_id}</code> · с {format_datetime(user.created_at)} UTC\n\n"
         f"💎 <b>Тариф</b> · {escape(plan_label(plan))}\n"
         f"⏳ Окончание · {format_datetime(user.plan_expires_at)} UTC ({time_left})\n"
-        f"🪙 <b>Баланс</b> · {balance:g} NC\n\n"
+        f"🪙 <b>Баланс</b> · {balance_display}\n\n"
         f"⚡ Запросы · {user.requests_total}\n"
         f"🔤 Токены · {user.tokens_in_total} вход / {user.tokens_out_total} выход\n"
         f"🎨 Изображения · {user.images_total}  |  🎬 Видео · {user.videos_total}  |  🎵 Аудио · {user.audio_total}\n"

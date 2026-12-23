@@ -241,22 +241,22 @@ def category_kb() -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-def settings_kb(mute: bool, notify: bool) -> InlineKeyboardMarkup:
+def settings_kb(mute: bool, notify: bool, lang: str = 'ru') -> InlineKeyboardMarkup:
+    translations = {
+        'ru': ('Рассылка', 'Лимиты', 'вкл', 'выкл', 'Язык', 'Валюта отображения', 'Модель по умолчанию в ЛС', 'Автоудаление в ЛС', 'Удалить сообщения бота в ЛС', 'В группах', 'Удалить мои данные', 'Назад'),
+        'en': ('Broadcasts', 'Limits', 'on', 'off', 'Language', 'Display currency', 'Default private model', 'Private auto-delete', 'Delete bot messages', 'Groups', 'Delete my data', 'Back'),
+        'kk': ('Хабарламалар', 'Лимиттер', 'қосулы', 'өшірулі', 'Тіл', 'Көрсету валютасы', 'Жеке чаттағы модель', 'Жеке чатта автоөшіру', 'Бот хабарламаларын өшіру', 'Топтарда', 'Деректерімді өшіру', 'Артқа'),
+    }
+    broadcast, limits, on, off, language, currency, model, cleanup, clear, groups, data, back = translations.get(lang, translations['ru'])
     b = InlineKeyboardBuilder()
-    b.button(
-        text=f"📢 Рассылка: {'выкл' if mute else 'вкл'}",
-        callback_data="u:mute",
-    )
-    b.button(
-        text=f"🔔 Лимиты: {'вкл' if notify else 'выкл'}",
-        callback_data="u:notify",
-    )
-    b.button(text="🤖 Модель по умолчанию в ЛС", callback_data="u:default_models:0")
-    b.button(text="🧹 Автоудаление в ЛС", callback_data="u:autodelete")
-    b.button(text="🗑 Удалить сообщения бота в ЛС", callback_data="u:clear_bot")
-    b.button(text="👥 В группах", callback_data="gp:home")
-    b.button(text="🗑 Удалить мои данные", callback_data="u:deldata")
-    b.button(text="⬅️ Назад", callback_data="m:menu")
+    for text, target in [
+        (f"📢 {broadcast}: {off if mute else on}", 'u:mute'),
+        (f"🔔 {limits}: {on if notify else off}", 'u:notify'),
+        (f'🌐 {language}', 'u:languages'), (f'💱 {currency}', 'u:currencies'),
+        (f'🤖 {model}', 'u:default_models:0'), (f'🧹 {cleanup}', 'u:autodelete'),
+        (f'🗑 {clear}', 'u:clear_bot'), (f'👥 {groups}', 'gp:home'),
+        (f'🗑 {data}', 'u:deldata'), (f'⬅️ {back}', 'm:menu')]:
+        b.button(text=text, callback_data=target)
     b.adjust(1)
     return b.as_markup()
 

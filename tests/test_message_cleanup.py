@@ -158,3 +158,31 @@ async def test_start_restores_saved_interval_and_existing_due_jobs(db):
     await service.stop()
     assert service.interval == 2
     assert bot.delete_message.await_count >= 1
+
+
+async def test_default_is_fifteen_minutes_and_saved_off_is_respected(db):
+    from app.services.settings_service import set_value
+    service = cleanup.MessageCleanup()
+    await service.start(SimpleNamespace())
+    assert service.interval == 900
+    await service.stop()
+    async with create_session() as session:
+        await set_value(session, cleanup.SETTING, 0)
+        await session.commit()
+    await service.start(SimpleNamespace())
+    assert service.interval == 0
+    await service.stop()
+
+
+async def test_ai_answer_preserved_only_in_private_even_with_cleanup_enabled(db):
+    service = cleanup.MessageCleanup()
+    service.interval = 900
+    private = telegram_message(54321, 'private', 1)
+    group = telegram_message(-54321, 'supergroup', 2)
+    with cleanup.preserve_ai_response():
+        await service.middleware(AsyncMock(return_value=private), None, SimpleNamespace(__api_method__='sendMessage'))
+        await service.middleware(AsyncMock(return_value=group), None, SimpleNamespace(__api_method__='sendMessage'))
+    await service._persist_queue()
+    async with create_session() as session:
+        rows = (await session.execute(select(PendingBotMessageDeletion))).scalars().all()
+        assert [(row.chat_id, row.message_id) for row in rows] == [(-54321, 2)]

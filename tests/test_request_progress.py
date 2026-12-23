@@ -153,3 +153,24 @@ async def test_stream_displays_live_estimate_separately_from_reserve(monkeypatch
     assert any("Резерв: 20" in value and "Сейчас примерно: 1 NC" in value for value in updates)
     assert any("Сейчас примерно: 1.2 NC" in value for value in updates)
     assert outcome.credits_spent == Decimal("1.15")
+
+
+async def test_stream_progress_is_preserved_in_private_cleanup_queue(db):
+    from datetime import datetime, timezone
+    from aiogram.types import Chat, Message
+    from app.services import message_cleanup
+    service = message_cleanup.MessageCleanup()
+    service.interval = 900
+    outgoing = Message(message_id=42, date=datetime.now(timezone.utc), chat=Chat(id=400, type='private'), text='working')
+    status = SimpleNamespace(edit_text=AsyncMock())
+    async def send(*args, **kwargs):
+        await service.middleware(AsyncMock(return_value=outgoing), None, SimpleNamespace(__api_method__='sendMessage'))
+        return status
+    target = SimpleNamespace(answer=send)
+    async def operation(reserve, delta, estimate):
+        delta('ответ')
+        return ChatOutcome(ok=True, text='ответ')
+    outcome = await request_progress.run_with_progress(target, operation, streaming=True)
+    assert outcome.first_part_delivered
+    entry = service.queue.get_nowait()
+    assert entry[3] == 42 and entry[5] is None

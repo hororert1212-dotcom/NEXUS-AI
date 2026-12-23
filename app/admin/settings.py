@@ -49,7 +49,7 @@ async def _screen(
     from app.services.payments import NC_PER_STAR
     from app.services.message_cleanup import SETTING
     cleanup_seconds = await settings_service.get_raw(session, SETTING)
-    cleanup_label = f"{cleanup_seconds} сек" if cleanup_seconds and cleanup_seconds.isdigit() and int(cleanup_seconds) > 0 else "выкл"
+    cleanup_label = "900 сек" if cleanup_seconds is None else (f"{cleanup_seconds} сек" if cleanup_seconds.isdigit() and int(cleanup_seconds) > 0 else "выкл")
     text = (
         "⚙️ <b>Настройки системы</b>\n\n"
         f"💳 Платежи Stars: {'вкл' if payments else 'выкл'}\n"
@@ -143,7 +143,7 @@ async def cb_set_autodelete(callback: CallbackQuery, user: User, settings: Setti
         "Введите время, например: 30 сек, 5 мин или 2 ч (от 1 секунды до 47 часов). "
         "0 — выключить и отменить ожидающие удаления в чатах без индивидуальной настройки; /cancel — отмена.\n\n"
         "Сообщения пользователей и история в базе не удаляются. Таймер не продлевается при редактировании; "
-        "слишком короткий срок может удалить меню или текущий ответ. "
+        "В ЛС ответы ИИ сохраняются; в группах удаляются и ответы бота. "
         "Счета Telegram Stars и сообщения, отправленные другими способами, не затрагиваются. "
         "Telegram может отказать в удалении, в том числе после 48 часов."
     )

@@ -130,6 +130,11 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
             press_button = CallbackQuery(id='clean-button', from_user=author, chat_instance='test-chat', message=group_menu, data=button.callback_data)
             await dp.feed_update(bot, Update(update_id=35, callback_query=press_button), settings=settings)
             assert 'Найдено 0' in bot.session.messages[-1].text
+            # Кнопка истории должна срабатывать до запасного обработчика группы.
+            history_button = next(b for row in group_menu.reply_markup.inline_keyboard for b in row if b.callback_data == 'g:history')
+            history_press = CallbackQuery(id='history-button', from_user=stranger, chat_instance='test-chat', message=group_menu, data=history_button.callback_data)
+            await dp.feed_update(bot, Update(update_id=350, callback_query=history_press), settings=settings)
+            assert 'Тестовый ответ' in bot.session.messages[-1].text
             # Запасной обработчик всё ещё блокирует личные меню в группе.
             unsafe = CallbackQuery(id='unsafe', from_user=author, chat_instance='test-chat', message=group_menu, data='u:deldata')
             await dp.feed_update(bot, Update(update_id=36, callback_query=unsafe), settings=settings)

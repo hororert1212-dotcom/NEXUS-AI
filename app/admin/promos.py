@@ -8,11 +8,12 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, Message, InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.config import Settings
 from app.core.permissions import Permission, has_permission
@@ -147,25 +148,51 @@ async def on_promo_duration(message: Message, state: FSMContext) -> None:
         return
     await state.update_data(duration_hours=hours)
     await state.set_state(AdminStates.promo_credits)
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=label, callback_data=f'a:promocurrency:{code}') for code, label in row]
+        for row in [[('RUB', '₽ Рубли'), ('USD', '$ Доллары')], [('KZT', '₸ Тенге'), ('STAR', '⭐ Stars')], [('NC', 'NC')]]
+    ])
     await message.answer(
-        "Шаг 4/5 — AI-кредиты NC, которые получит пользователь\n"
-        "(целое число, <code>0</code> = без кредитов):"
+        "Шаг 4/5 — выберите валюту, затем введите сумму. Или пришлите число и валюту, например <code>100 RUB</code>. Без выбора и указания валюты сумма принимается в NC.",
+        reply_markup=keyboard,
     )
+
+
+@router.callback_query(F.data.startswith('a:promocurrency:'))
+async def promo_currency(callback: CallbackQuery, user: User, settings: Settings, state: FSMContext) -> None:
+    if await ensure_admin(callback, user, settings, Permission.MANAGE_SUBS) is None:
+        return
+    code = callback.data.rsplit(':', 1)[-1]
+    if code not in {'RUB', 'USD', 'KZT', 'STAR', 'NC'} or await state.get_state() != AdminStates.promo_credits.state:
+        await callback.answer('Форма устарела', show_alert=True)
+        return
+    await state.update_data(promo_currency_input=code)
+    await callback.answer()
+    await callback.message.edit_text(f'Шаг 4/5 — введите сумму в {code}. Ноль — без кредитов. Отмена: /cancel')
 
 
 @router.message(AdminStates.promo_credits, F.text)
 async def on_promo_credits(message: Message, state: FSMContext) -> None:
+    text = (message.text or "").strip().upper().replace(',', '.')
+    parts = text.split()
+    if len(parts) not in {1, 2} or len(parts[0]) > 20:
+        await message.answer("❌ Укажите сумму и валюту, например 100 RUB или 3000 NC.")
+        return
+    data = await state.get_data()
+    currency = parts[1] if len(parts) == 2 else data.get('promo_currency_input', 'NC')
+    aliases = {'⭐': 'STAR', 'STARS': 'STAR', '₽': 'RUB', '$': 'USD', '₸': 'KZT'}
+    currency = aliases.get(currency, currency)
     try:
-        credits = int((message.text or "").strip())
-    except ValueError:
-        await message.answer("❌ Введите целое число (можно 0).")
+        amount = Decimal(parts[0])
+        from app.services.display_currency import to_nc
+        preview = await to_nc(amount, currency)
+    except (InvalidOperation, ValueError):
+        await message.answer("❌ Сумма или валюта недоступна; проверьте ввод и курс ЦБ. Попробуйте снова.")
         return
-    if not 0 <= credits <= 10_000_000:
-        await message.answer("❌ От 0 до 10 000 000 NC.")
-        return
-    await state.update_data(credits=credits)
+    await state.update_data(promo_amount=str(amount), promo_currency=currency)
     await state.set_state(AdminStates.promo_uses)
     await message.answer(
+        f"Предварительно: {preview} NC. Итог будет зафиксирован при создании.\n"
         "Шаг 5/5 — максимум использований\n"
         "(<code>1</code> = один раз, <code>100</code> = для 100 человек):"
     )
@@ -209,6 +236,13 @@ async def on_promo_uses(
         await message.answer(f"❌ Промокод <b>{code}</b> уже существует.")
         return
 
+    if "promo_amount" in data:
+        try:
+            from app.services.display_currency import to_nc
+            data["credits"] = await to_nc(Decimal(data["promo_amount"]), data["promo_currency"])
+        except (InvalidOperation, ValueError, KeyError):
+            await message.answer("❌ Не удалось рассчитать NC по актуальному курсу. Повторите ввод числа использований позже или отмените создание.")
+            return
     promo = PromoCode(
         code=code,
         plan=data["plan"],
@@ -240,7 +274,8 @@ async def on_promo_uses(
     await message.answer(
         f"✅ Промокод <b>{code}</b> создан:\n"
         f"Тариф: {data['plan'].upper()} · {data['duration_hours']} ч · "
-        f"кредиты: {data['credits']} NC · лимит: {uses}"
+        f"дополнительно: {data['credits']} NC · лимит: {uses}\n"
+        "При активации также начисляются обычные NC выбранного тарифа."
     )
     items = await _list_items(session)
     await message.answer(

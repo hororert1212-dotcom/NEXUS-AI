@@ -219,9 +219,10 @@ async def scheduler_loop(bot: "Bot", settings: Settings) -> None:
         try:
             try:
                 from app.database.session import create_session
-                from app.services.group_archive import prune
+                from app.services.group_archive import prune, prune_context
                 async with create_session() as archive_session:
                     await prune(archive_session)
+                    await prune_context(archive_session)
                     await archive_session.commit()
             except Exception:
                 logger.exception("Не удалось очистить истёкшую историю групп")

@@ -57,6 +57,7 @@ def _settings_keyboard(config: GroupSettings, owner: bool) -> InlineKeyboardMark
     rows = [
         [InlineKeyboardButton(text=f"Оплата: {payer}" + ("" if owner else " 🔒"), callback_data="g:payer")],
         [InlineKeyboardButton(text="🤖 Модель группы", callback_data="g:models:0")],
+        [InlineKeyboardButton(text="📚 История группы", callback_data="g:history")],
         [InlineKeyboardButton(text="🧹 Автоудаление в группе", callback_data="g:autodelete")],
         [InlineKeyboardButton(text="🗑 Удалить сообщения бота", callback_data="g:clean_bot")],
         [InlineKeyboardButton(text="⏹ Остановить все AI-запросы группы", callback_data="g:stop_all:confirm")],
@@ -715,6 +716,12 @@ async def group_autodelete_select(callback: CallbackQuery, session, user: User, 
         await callback.message.answer(
             f"✅ Автоудаление в этой группе: {seconds} сек. Таймер удалит подтверждение не раньше чем через 30 секунд."
             if seconds else "✅ Автоудаление в этой группе выключено; ожидающие удаления этой группы отменены.", parse_mode=None)
+
+
+@router.callback_query(F.data == "g:history")
+async def group_history_button(callback: CallbackQuery, session) -> None:
+    await callback.answer()
+    await _show_group_history(callback.message, session, '')
 
 
 @router.callback_query()

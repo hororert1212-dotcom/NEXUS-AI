@@ -90,3 +90,17 @@ async def test_default_model_navigation_edits_existing_menu(session, user_factor
     cb.message.edit_text.assert_awaited_once()
     cb.message.answer.assert_not_awaited()
     cb.answer.assert_awaited_once()
+
+
+async def test_language_selection_persists_and_translates_main_menu(session, user_factory, settings):
+    from app.services.interface_language import language
+    user = await user_factory(user_id=77307)
+    cb = callback('u:language:kk')
+    cb.message.chat = SimpleNamespace(type='private', id=user.telegram_id)
+    await settings_handler.language_pick(cb, session, user)
+    assert await language(session, user.telegram_id) == 'kk'
+    assert 'Баптаулар' in cb.message.edit_text.await_args.args[0]
+    markup = main_menu(user, settings, lang='kk')
+    assert 'Баптаулар' in [b.text for row in markup.inline_keyboard for b in row if b.callback_data == 'm:settings'][0]
+    text = await start.menu_text(session, user, settings)
+    assert 'Сәлем' in text

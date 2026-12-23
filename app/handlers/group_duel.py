@@ -317,7 +317,7 @@ async def duel_action(callback: CallbackQuery, state: FSMContext, session=None, 
             f"{first.display_name} ↔ {second.display_name}.\n"
             f"Тема: {data['topic']}\nNC будут списываться с баланса {payer}; лимиты — автора запуска. "
             "Каждый запрос резервирует NC отдельно. Остановить можно кнопкой или /duel_stop; провайдер может учесть частичную работу.\n"
-            + ("🧠 До 6 сохранённых реплик этой группы будут переданы выбранным моделям и могут появиться в ответах; новые реплики сохранятся. Контекст увеличивает число входных токенов и может увеличить стоимость." if memory_enabled else "🧠 Память выключена: прежние реплики не используются и новые не сохраняются."),
+            + ("🧠 До 6 сохранённых реплик этой группы будут переданы выбранным моделям и могут появиться в ответах; новые реплики и тема будут доступны всем участникам группы в /history. Контекст увеличивает число входных токенов и может увеличить стоимость." if memory_enabled else "🧠 Память выключена: прежние реплики не используются и новые не сохраняются."),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), edit=True,
         )
         return
@@ -448,6 +448,9 @@ async def _run_dialogue(message: Message, session, state: FSMContext, user: User
             if memory_enabled:
                 try:
                     await group_memory.save_duel_turn(session, message.chat.id, user.telegram_id, topic, speaker_name, outcome.text)
+                    from app.services.group_archive import save, subscription_plan
+                    await save(session, message.chat.id, user.telegram_id, topic,
+                               f"{speaker_name}: {outcome.text}", subscription_plan(user))
                     await session.commit()
                 except Exception:
                     await session.rollback()

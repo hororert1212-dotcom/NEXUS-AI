@@ -18,6 +18,7 @@ from app.services import chat_service
 from app.states import PhotoAskStates
 from app.utils.files import FileTooLarge, image_to_base64
 from app.utils.text import split_message
+from app.services.message_cleanup import preserve_ai_response
 from app.utils.request_progress import run_with_progress
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -104,7 +105,8 @@ async def _run_vision(
         await target.answer(outcome.user_error or "Ошибка анализа.")
         return
     for part in split_message(outcome.text):
-        await target.answer(part)
+        with preserve_ai_response():
+            await target.answer(part)
     footer = f"🤖 {outcome.model.display_name if outcome.model else '—'}"
     if outcome.credits_spent > 0:
         footer += f" · −{outcome.credits_spent:g} NC"

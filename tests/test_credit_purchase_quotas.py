@@ -190,7 +190,7 @@ async def test_topup_menu_shows_fixed_rate_even_if_legacy_setting_exists(session
     state = SimpleNamespace(set_state=AsyncMock())
     await cb_buy_credits(cb, session, state)
     text = cb.message.answer.await_args.args[0]
-    assert "1 ⭐ = 3000 NC" in text and "100 ⭐ → 300000 NC" in text
+    assert "1 ⭐ → 3000 NC" in text and "100 ⭐ → 300000 NC" in text
 
 
 def test_economy_example_matches_pricing(settings):

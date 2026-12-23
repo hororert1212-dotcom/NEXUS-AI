@@ -21,6 +21,17 @@ SETTING = 'bot_message_delete_seconds'
 CHAT_SETTING = 'bot_message_delete_chat:'
 MAX_SECONDS = 47 * 3600
 _notice_min_seconds = ContextVar('cleanup_notice_min_seconds', default=0)
+_preserve_private_response = ContextVar('cleanup_preserve_private_response', default=False)
+
+
+@contextmanager
+def preserve_ai_response():
+    """Ответы ИИ в ЛС не попадают в таймер; ручная очистка по-прежнему доступна."""
+    token = _preserve_private_response.set(True)
+    try:
+        yield
+    finally:
+        _preserve_private_response.reset(token)
 
 
 @contextmanager
@@ -77,7 +88,7 @@ class MessageCleanup:
                 except (ValueError, TypeError):
                     continue
         try:
-            interval = int(raw or 0)
+            interval = 900 if raw is None else int(raw)
         except (ValueError, TypeError):
             interval = 0
         self.interval = interval if 1 <= interval <= MAX_SECONDS else 0
@@ -132,6 +143,8 @@ class MessageCleanup:
             sent = message.date.astimezone(timezone.utc).replace(tzinfo=None) if message.date.tzinfo else message.date
             chat_id = message.chat.id
             seconds = self.chat_intervals.get(chat_id, self.interval)
+            if message.chat.type == "private" and _preserve_private_response.get():
+                seconds = 0
             delay = max(seconds, _notice_min_seconds.get()) if seconds else 0
             due = sent + timedelta(seconds=delay) if delay else None
             entry = (self.generation, self.chat_generations.get(chat_id, 0), chat_id, message.message_id, sent, due, chat_id in self.chat_intervals)

@@ -63,3 +63,27 @@ async def test_archive_deleted_with_users_group_memory(session, user_factory):
     await group_archive.save(session, -10, user.telegram_id, 'вопрос', 'ответ', 'free')
     await group_memory.clear_user_group_memory(session, user.telegram_id)
     assert not await group_archive.search(session, -10)
+
+
+async def test_context_pruning_keeps_personal_dialog_and_uses_current_plan(session, user_factory):
+    from app.database.models import Dialog, DialogMessage, GroupDialog, GroupDuelMemory
+    now = datetime.utcnow()
+    user = await user_factory(user_id=83634)
+    personal = Dialog(user_id=user.telegram_id, title='Личный')
+    group = Dialog(user_id=user.telegram_id, title='Группа')
+    session.add_all([personal, group])
+    await session.flush()
+    session.add(GroupDialog(chat_id=-1, user_id=user.telegram_id, dialog_id=group.id))
+    session.add_all([
+        DialogMessage(dialog_id=personal.id, role='user', content='личное', created_at=now - timedelta(days=3)),
+        DialogMessage(dialog_id=group.id, role='user', content='старое', created_at=now - timedelta(days=3)),
+        DialogMessage(dialog_id=group.id, role='user', content='новое', created_at=now - timedelta(hours=1)),
+        GroupDuelMemory(chat_id=-1, user_id=user.telegram_id, topic='тема', speaker='ии', content='старое', created_at=now - timedelta(days=3)),
+    ])
+    await session.flush()
+    group_archive._context_cursors.update(dialog=0, duel=0)
+    await group_archive.prune_context(session, now)
+    from sqlalchemy import select
+    messages = (await session.execute(select(DialogMessage.content))).scalars().all()
+    assert sorted(messages) == ['личное', 'новое']
+    assert not (await session.execute(select(GroupDuelMemory))).scalars().all()

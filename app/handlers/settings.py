@@ -31,13 +31,84 @@ async def _edit(callback: CallbackQuery, text: str, markup=None) -> None:
 async def show_settings(
     callback: CallbackQuery, session: "AsyncSession", user: User
 ) -> None:
-    text = (
-        "⚙️ <b>Настройки</b>\n\n"
-        f"📢 Рассылка: {'выкл' if user.mute_broadcast else 'вкл'}\n"
-        f"🔔 Уведомления о лимитах: {'вкл' if user.notify_limits else 'выкл'}\n\n"
-        "Управляйте уведомлениями и рассылкой или удалите историю диалогов."
-    )
-    await _edit(callback, text, settings_kb(user.mute_broadcast, user.notify_limits))
+    from app.services.interface_language import language
+    lang = await language(session, user.telegram_id)
+    if lang == 'en':
+        text = "⚙️ <b>Settings</b>\n\nThe main menu and settings are available in English. Other sections currently remain in Russian."
+    elif lang == 'kk':
+        text = "⚙️ <b>Баптаулар</b>\n\nБасты мәзір мен баптаулар қазақ тілінде қолжетімді. Басқа бөлімдер әзірге орыс тілінде."
+    else:
+        text = (
+            "⚙️ <b>Настройки</b>\n\n"
+            f"📢 Рассылка: {'выкл' if user.mute_broadcast else 'вкл'}\n"
+            f"🔔 Уведомления о лимитах: {'вкл' if user.notify_limits else 'выкл'}\n\n"
+            "Управляйте уведомлениями и рассылкой или удалите историю диалогов."
+        )
+    await _edit(callback, text, settings_kb(user.mute_broadcast, user.notify_limits, lang))
+
+
+@router.callback_query(F.data == 'u:languages')
+async def languages_menu(callback: CallbackQuery, session, user: User) -> None:
+    if callback.message.chat.type != 'private' or callback.message.chat.id != user.telegram_id:
+        await callback.answer('Доступно в личном чате.', show_alert=True)
+        return
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    from app.services.interface_language import LANGUAGES, language
+    selected = await language(session, user.telegram_id)
+    b = InlineKeyboardBuilder()
+    for code, label in LANGUAGES.items():
+        b.button(text=('✅ ' if code == selected else '') + label, callback_data='u:language:' + code)
+    b.button(text='⬅️ Settings / Баптаулар / Настройки', callback_data='m:settings')
+    b.adjust(1)
+    await _edit(callback, '🌐 Language / Тіл / Язык\n\nMain menu and settings only for now. Other sections remain in Russian.\nӘзірге тек басты мәзір мен баптаулар аударылған. Басқа бөлімдер орыс тілінде.', b.as_markup())
+
+
+@router.callback_query(F.data.startswith('u:language:'))
+async def language_pick(callback: CallbackQuery, session, user: User) -> None:
+    if callback.message.chat.type != 'private' or callback.message.chat.id != user.telegram_id:
+        await callback.answer('Доступно в личном чате.', show_alert=True)
+        return
+    from app.services.interface_language import LANGUAGES
+    from app.services.settings_service import set_value
+    code = callback.data.rsplit(':', 1)[-1]
+    if code not in LANGUAGES:
+        await callback.answer('Язык недоступен', show_alert=True)
+        return
+    await set_value(session, f'interface_language:{user.telegram_id}', code, user.telegram_id)
+    await session.commit()
+    await show_settings(callback, session, user)
+
+
+@router.callback_query(F.data == "u:currencies")
+async def currencies_menu(callback: CallbackQuery, session, user: User) -> None:
+    if callback.message.chat.type != 'private' or callback.message.chat.id != user.telegram_id:
+        await callback.answer('Доступно в личном чате.', show_alert=True)
+        return
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    from app.services.settings_service import get_raw
+    selected = await get_raw(session, f'display_currency:{user.telegram_id}') or 'RUB'
+    b = InlineKeyboardBuilder()
+    for code, label in [('RUB', 'Рубли ₽'), ('USD', 'Доллары $'), ('KZT', 'Тенге ₸'), ('STAR', 'Telegram Stars ⭐'), ('NC', 'NC')]:
+        b.button(text=('✅ ' if selected == code else '') + label, callback_data='u:currency:' + code)
+    b.button(text='⬅️ Настройки', callback_data='m:settings')
+    b.adjust(1)
+    await _edit(callback, '💱 <b>Валюта отображения</b>\n\nЭквивалент приблизительный; учёт остаётся в NC. Это не денежный остаток и не возможность вывода.', b.as_markup())
+
+
+@router.callback_query(F.data.startswith("u:currency:"))
+async def currency_pick(callback: CallbackQuery, session, user: User) -> None:
+    if callback.message.chat.type != 'private' or callback.message.chat.id != user.telegram_id:
+        await callback.answer('Доступно в личном чате.', show_alert=True)
+        return
+    from app.services.display_currency import LABELS
+    from app.services.settings_service import set_value
+    code = callback.data.rsplit(':', 1)[-1]
+    if code not in LABELS:
+        await callback.answer('Неизвестная валюта', show_alert=True)
+        return
+    await set_value(session, f'display_currency:{user.telegram_id}', code, user.telegram_id)
+    await session.commit()
+    await currencies_menu(callback, session, user)
 
 
 @router.callback_query(F.data == "u:mute")
@@ -149,7 +220,7 @@ async def personal_autodelete(callback: CallbackQuery, user: User, state) -> Non
     interval = manager.chat_intervals.get(user.telegram_id, manager.interval)
     await state.set_state(PersonalCleanupStates.interval)
     await callback.answer()
-    await callback.message.answer(f'🧹 Автоудаление сообщений бота в этом ЛС: {interval} сек. Введите, например, 30 сек, 5 мин, 2 ч; 0 — выключить. /cancel — отмена. Меняется только этот чат; старые сроки при изменении сохраняются, при 0 — отменяются. Таймер может удалить активное меню.')
+    await callback.message.answer(f'🧹 Автоудаление сообщений бота в этом ЛС: {interval} сек. Введите, например, 30 сек, 5 мин, 2 ч; 0 — выключить. /cancel — отмена. Меняется только этот чат; старые сроки при изменении сохраняются, при 0 — отменяются. Таймер может удалить активное меню, но ответы ИИ в ЛС сохраняются.')
 
 
 @router.message(PersonalCleanupStates.interval, F.text & ~F.text.startswith('/'))

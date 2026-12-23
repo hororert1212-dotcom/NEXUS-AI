@@ -65,12 +65,14 @@ async def show_subscriptions(
     payments_on = await settings_service.payments_enabled(session)
 
     time_left = subs_service.format_time_left(user.plan_expires_at)
+    from app.services.display_currency import format_balance
+    balance_display = await format_balance(session, user.telegram_id, user.credits)
     text = (
         "💎 <b>Подписки и NC</b>\n\n"
         f"Текущий тариф: <b>{plan_label(plan)}</b>\n"
         f"Действует до: {user.plan_expires_at.strftime('%d.%m.%Y %H:%M') if user.plan_expires_at else '—'} UTC"
         f" ({time_left})\n"
-        f"Баланс: {user.credits:g} NC\n"
+        f"Баланс: {balance_display}\n"
         f"TRIAL: {'использован' if user.trial_used else 'доступен'}\n\n"
         "<b>Тарифы:</b>\n"
     )
@@ -290,7 +292,8 @@ async def on_promo_code(
     await message.answer(
         f"✅ Промокод активирован: {plan_label(promo.plan)} на "
         f"{promo.duration_hours} ч!"
-        + (f"\n🪙 Начислено {promo.credits} NC." if promo.credits else "")
+        + f"\n🪙 Начислено {subs_service.plan_credits(settings, promo.plan) + promo.credits} NC "
+        + f"(тариф: {subs_service.plan_credits(settings, promo.plan)} NC, промокод дополнительно: {promo.credits} NC)."
     )
 
 
@@ -305,7 +308,7 @@ async def cb_buy_credits(callback: CallbackQuery, session: "AsyncSession", state
     await state.set_state(CreditPurchaseStates.amount)
     await callback.answer()
     await callback.message.answer(
-        f"🪙 Пополнение: 1 ⭐ = {rate} NC.\n"
+        "🪙 Пополнение баланса NC через Telegram Stars.\n"
         f"Примеры: 1 ⭐ → {rate} NC; 10 ⭐ → {10 * rate} NC; 100 ⭐ → {100 * rate} NC.\n"
         "Введите целую сумму от 1 до 10000 ⭐. Отмена: /cancel"
     )

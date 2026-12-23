@@ -68,6 +68,8 @@ async def menu_text(
         msgs_txt = "—"
 
     balance = await credits_service.balance(session, user.telegram_id)
+    from app.services.display_currency import format_balance
+    balance_display = await format_balance(session, user.telegram_id, balance)
 
     # Последний ответ только текущего пользователя: реальное время запроса,
     # а не обещанная скорость модели или производительность устройства.
@@ -82,11 +84,26 @@ async def menu_text(
     )).scalar_one_or_none()
     speed = "—" if last is None else f"≈ {last.tokens_out * 1000 / last.latency_ms:.1f} токенов/с"
 
+    from app.services.interface_language import language
+    lang = await language(session, user.telegram_id)
+    if lang in {'en', 'kk'}:
+        words = {
+            'en': ('Hello', 'Model', 'Plan', 'Balance', 'Messages', 'Last reply', 'tokens/s', 'including wait time', 'Choose a section or open the chat.'),
+            'kk': ('Сәлем', 'Модель', 'Жазылым', 'Баланс', 'Хабарламалар', 'Соңғы жауап', 'токен/с', 'күту уақытын қоса', 'Бөлімді таңдаңыз немесе чатты ашыңыз.'),
+        }[lang]
+        greeting, model, tariff, balance_title, messages, last_reply, unit, waiting, action = words
+        local_speed = '—' if last is None else f'≈ {last.tokens_out * 1000 / last.latency_ms:.1f} {unit}'
+        return (f"✦ <b>NEXUS AI</b>\n{greeting}, {escape(name)}!\n\n"
+                f"🤖 <b>{model}</b> · {escape(model_label)}\n"
+                f"💎 <b>{tariff}</b> · {plan.value.upper()}\n"
+                f"🪙 <b>{balance_title}</b> · {balance_display}\n"
+                f"⚡ <b>{messages}</b> · {msgs_txt}\n"
+                f"⏱ {last_reply} · {local_speed} ({waiting})\n\n{action}")
     return (
         f"✦ <b>NEXUS AI</b>\nПривет, {escape(name)}!\n\n"
         f"🤖 <b>Модель</b> · {escape(model_label)}\n"
         f"💎 <b>Тариф</b> · {plan.value.upper()}\n"
-        f"🪙 <b>Баланс</b> · {balance:g} NC\n"
+        f"🪙 <b>Баланс</b> · {balance_display}\n"
         f"⚡ <b>Сообщения</b> · {msgs_txt}\n"
         f"⏱ Последний ответ · {speed} (с учётом ожидания)\n\n"
         "Выберите раздел или откройте чат."
@@ -104,7 +121,8 @@ async def show_menu(
     """Отправляет/редактирует главное меню."""
     text = await menu_text(session, user, settings)
     trial_ok = await _trial_available(session, user, settings)
-    markup = main_menu(user, settings, trial_available=trial_ok)
+    from app.services.interface_language import language
+    markup = main_menu(user, settings, trial_available=trial_ok, lang=await language(session, user.telegram_id))
     if isinstance(event, CallbackQuery) and edit:
         try:
             await event.message.edit_text(text, reply_markup=markup, parse_mode="HTML")

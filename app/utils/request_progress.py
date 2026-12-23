@@ -9,6 +9,7 @@ from decimal import Decimal
 
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from app.utils.text import split_message
+from app.services.message_cleanup import preserve_ai_response
 from typing import Awaitable, Callable, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -97,7 +98,9 @@ async def run_with_progress(
             await safe_edit(current_text())
 
     try:
-        status = await asyncio.wait_for(target.answer(current_text(), parse_mode=None), API_TIMEOUT)
+        # Прогресс может превратиться в первую часть ответа после потокового edit.
+        with preserve_ai_response():
+            status = await asyncio.wait_for(target.answer(current_text(), parse_mode=None), API_TIMEOUT)
     except Exception:
         logger.debug("Не удалось отправить индикатор запроса", exc_info=True)
 

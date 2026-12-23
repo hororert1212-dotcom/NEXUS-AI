@@ -21,6 +21,7 @@ from app.keyboards.user import chat_kb, dialogs_list_kb, length_kb, memory_kb, m
 from app.services import chat_service
 from app.states import ModelSearchStates
 from app.utils.text import split_message
+from app.services.message_cleanup import preserve_ai_response
 from app.utils.request_progress import STREAM_PART_LIMIT, run_with_progress
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -57,7 +58,8 @@ async def _send_ai_answer(
 
     parts = split_message(outcome.text, limit=STREAM_PART_LIMIT) if outcome.first_part_delivered else split_message(outcome.text)
     for part in parts[1:] if outcome.first_part_delivered else parts:
-        await message.answer(part, parse_mode=None)
+        with preserve_ai_response():
+            await message.answer(part, parse_mode=None)
 
     footer = f"🤖 {outcome.model.display_name if outcome.model else '—'}"
     footer += f" · −{outcome.credits_spent:g} NC"
@@ -606,7 +608,8 @@ async def cb_regen(
         return
     parts = split_message(outcome.text, limit=STREAM_PART_LIMIT) if outcome.first_part_delivered else split_message(outcome.text)
     for part in parts[1:] if outcome.first_part_delivered else parts:
-        await callback.message.answer(part, parse_mode=None)
+        with preserve_ai_response():
+            await callback.message.answer(part, parse_mode=None)
     footer = f"🤖 {outcome.model.display_name if outcome.model else '—'} · 🔁 · −{outcome.credits_spent:g} NC"
     if outcome.latency_ms:
         footer += f" · {outcome.latency_ms / 1000:.1f} c"
