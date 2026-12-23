@@ -31,7 +31,7 @@ async def test_missing_or_invalid_prices_block(input_rate, output_rate):
     session = SimpleNamespace(get=AsyncMock(return_value=provider))
     model = SimpleNamespace(id=10, provider_id=1)
     from unittest.mock import patch
-    with patch('app.services.settings_service.get_raw', new=AsyncMock(side_effect=[input_rate, output_rate])):
+    with patch('app.services.settings_service.get_raw', new=AsyncMock(side_effect=[None, input_rate, output_rate])):
         with pytest.raises(PricingConfigurationError):
             await model_credit_rate(session, model)
 
@@ -41,7 +41,7 @@ async def test_valid_prices_loaded_separately():
     provider = SimpleNamespace(name='polza', base_url='https://polza.ai/api/v1')
     session = SimpleNamespace(get=AsyncMock(return_value=provider))
     from unittest.mock import patch
-    with patch('app.services.settings_service.get_raw', new=AsyncMock(side_effect=['5.49', '10.99'])):
+    with patch('app.services.settings_service.get_raw', new=AsyncMock(side_effect=[None, '5.49', '10.99'])):
         rate = await model_credit_rate(session, SimpleNamespace(id=10, provider_id=1))
     assert rate == PolzaRate(Decimal('5.49'), Decimal('10.99'))
 

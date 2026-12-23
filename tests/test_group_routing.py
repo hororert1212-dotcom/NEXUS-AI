@@ -72,8 +72,12 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
             settings = get_settings()
             set_engine(settings.database_url)
             await init_db()
+            from app.database import seed
+            from tests.legacy_seed_fixtures import PROVIDERS_SEED, MODELS_SEED
+            from unittest.mock import patch
             async with create_session() as session:
-                await seed_database(session, settings)
+                with patch.object(seed, "PROVIDERS_SEED", PROVIDERS_SEED), patch.object(seed, "MODELS_SEED", MODELS_SEED):
+                    await seed_database(session, settings)
             bot, dp = create_app(settings)
             await bot.session.close()
             bot.session = TelegramStub()

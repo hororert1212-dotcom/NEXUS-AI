@@ -151,11 +151,17 @@ async def sync_catalog(session, provider, catalog, updated_by):
     for slug, raw in sorted(catalog.items()):
         if slug.lower() == 'openai/gpt-6.3-astra':
             skipped[slug] = 'доступность модели не подтверждена'
+            existing = existing_models.get(slug)
+            if existing is not None and existing.provider_id == provider.id:
+                await set_value(session, f'polza_catalog_block:{existing.id}', 'true', updated_by=updated_by)
             continue
         try:
             item = parse_model(raw)
         except CatalogError as exc:
             skipped[slug] = str(exc)
+            existing = existing_models.get(slug)
+            if existing is not None and existing.provider_id == provider.id:
+                await set_value(session, f'polza_catalog_block:{existing.id}', 'true', updated_by=updated_by)
             continue
         existing = existing_models.get(slug)
         if existing is not None and existing.provider_id != provider.id:
@@ -168,6 +174,7 @@ async def sync_catalog(session, provider, catalog, updated_by):
             added.append(slug)
         else:
             updated.append(slug)
+        await set_value(session, f'polza_catalog_block:{existing.id}', 'false', updated_by=updated_by)
         from app.ai.model_groups import catalog_groups
         await set_value(session, f'polza_groups:{existing.id}', catalog_groups(raw), updated_by=updated_by)
         await set_value(session, f'polza_rub_in:{existing.id}', str(item.rate.input_rub_per_million), updated_by=updated_by)

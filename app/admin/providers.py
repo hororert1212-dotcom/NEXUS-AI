@@ -102,6 +102,8 @@ async def _show_list(
     providers = list(
         (await session.execute(select(Provider).order_by(Provider.priority))).scalars()
     )
+    from app.ai.pricing import is_polza
+    providers = [provider for provider in providers if is_polza(provider)]
     total = len(providers)
     total_pages = page_total(total, PAGE_SIZE)
     page = max(0, min(page, total_pages - 1))
@@ -707,6 +709,8 @@ async def cb_models_list(
     models = list(
         (await session.execute(select(AIModel).order_by(AIModel.priority, AIModel.display_name))).scalars()
     )
+    from app.ai.pricing import is_polza
+    models = [model for model in models if (provider := await session.get(Provider, model.provider_id)) and is_polza(provider)]
     from app.ai.model_sort import SORT_LABELS, sort_entries, availability_rank, verified_working
     from app.ai.pricing import is_polza, model_credit_rate, PricingConfigurationError
     order = parts[3] if len(parts) > 3 and parts[3] in SORT_LABELS else "default"
@@ -834,9 +838,7 @@ async def cb_model_actions(
         return
 
     if action == "test":
-        await callback.answer("Тестирую запрос…")
-        result = await _test_model(session, settings, model, provider)
-        await callback.message.answer(result)
+        await callback.answer("Используйте платную проверку моделей в панели: она учитывает списание NC.", show_alert=True)
         return
 
     if action == "del":

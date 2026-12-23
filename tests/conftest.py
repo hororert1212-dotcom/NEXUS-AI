@@ -40,6 +40,9 @@ def settings():
 async def db(tmp_path, settings):
     """Временная БД с эталонными данными (провайдеры, модели, лимиты)."""
     from app.database.seed import seed_database
+    from app.database import seed
+    from tests.legacy_seed_fixtures import PROVIDERS_SEED, MODELS_SEED
+    from unittest.mock import patch
     from app.database.session import create_session, dispose_db, set_engine
 
     url = f"sqlite+aiosqlite:///{tmp_path}/test.db"
@@ -48,7 +51,9 @@ async def db(tmp_path, settings):
 
     await init_db()
     async with create_session() as session:
-        await seed_database(session, settings)
+        # Общие тесты воспроизводят существующую БД со старыми данными.
+        with patch.object(seed, "PROVIDERS_SEED", PROVIDERS_SEED), patch.object(seed, "MODELS_SEED", MODELS_SEED):
+            await seed_database(session, settings)
     yield url
     await dispose_db()
 

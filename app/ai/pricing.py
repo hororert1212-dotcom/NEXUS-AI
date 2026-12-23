@@ -114,6 +114,8 @@ async def model_credit_rate(session, model) -> Optional[Decimal]:
     provider = await session.get(Provider, model.provider_id)
     if provider is not None and is_polza(provider):
         try:
+            if await get_raw(session, f"polza_catalog_block:{model.id}") == "true":
+                raise ValueError
             raw_in = await get_raw(session, f"polza_rub_in:{model.id}")
             raw_out = await get_raw(session, f"polza_rub_out:{model.id}")
             if raw_in is None or raw_out is None:

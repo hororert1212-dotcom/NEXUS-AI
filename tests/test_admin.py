@@ -174,3 +174,24 @@ async def test_provider_model_list_paginates_and_escapes(session, user_factory, 
     callback.data = f'a:api:{provider.id}:models_1'
     await providers_admin.cb_api(callback, session, owner, settings, SimpleNamespace())
     assert '2/2' in message.edits[-1][0]
+
+
+async def test_registry_lists_only_polza_but_preserves_legacy(session, user_factory, settings, monkeypatch):
+    from unittest.mock import AsyncMock
+    from sqlalchemy import select
+    from app.admin import providers as admin
+    from app.database.models import Provider, AIModel
+    owner = await user_factory(user_id=settings.owner_id)
+    shown = AsyncMock()
+    monkeypatch.setattr(admin, 'admin_edit', shown)
+    await admin._show_list(SimpleNamespace(), session, owner, settings, 0)
+    keyboard = shown.await_args.args[2]
+    labels = [button.text for row in keyboard.inline_keyboard for button in row]
+    assert any('Polza' in label for label in labels)
+    assert not any('OpenAI' in label or 'Ollama' in label for label in labels)
+    assert (await session.execute(select(Provider).where(Provider.name == 'openai'))).scalar_one()
+    await admin.cb_models_list(SimpleNamespace(data='a:models:0'), session, owner, settings)
+    keyboard = shown.await_args.args[2]
+    labels = [button.text for row in keyboard.inline_keyboard for button in row]
+    assert not any('GPT-6 Luna' in label for label in labels)
+    assert (await session.execute(select(AIModel).where(AIModel.slug == 'gpt-6-luna'))).scalar_one()

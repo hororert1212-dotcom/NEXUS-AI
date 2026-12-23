@@ -232,3 +232,19 @@ async def test_user_list_prioritizes_working_then_available_preserving_sort(monk
     await chat._show_models(event, None, None, SimpleNamespace(), 0, 'name')
     assert [row[0] for row in seen] == [2, 1, 4, 3]
     assert seen[0][4] is True and seen[1][4] is False
+
+
+async def test_unsupported_catalog_change_blocks_old_rate_without_deleting_settings(session):
+    from app.ai.pricing import model_credit_rate, PricingConfigurationError
+    from app.services.settings_service import get_raw
+    provider = (await session.execute(select(Provider).where(Provider.name == 'polza'))).scalar_one()
+    slug = 'example/catalog-change'
+    await catalog.sync_catalog(session, provider, {slug: record(slug)}, 42)
+    model = (await session.execute(select(AIModel).where(AIModel.slug == slug))).scalar_one()
+    assert await model_credit_rate(session, model)
+    await catalog.sync_catalog(session, provider, {slug: record(slug, overrides=[{'prompt_per_million': '100'}])}, 42)
+    assert await get_raw(session, f'polza_rub_in:{model.id}') == '5'
+    with pytest.raises(PricingConfigurationError):
+        await model_credit_rate(session, model)
+    await catalog.sync_catalog(session, provider, {slug: record(slug)}, 42)
+    assert await model_credit_rate(session, model)
