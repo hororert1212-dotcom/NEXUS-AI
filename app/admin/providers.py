@@ -178,6 +178,11 @@ async def _dispatch(
         return
 
     if action == "toggle":
+        from app.services.polza_only import POLICY_KEY
+        from app.services.settings_service import get_raw
+        if provider.name != 'polza' and await get_raw(session, POLICY_KEY):
+            await callback.answer('Сейчас выбран режим только Polza.', show_alert=True)
+            return
         provider.enabled = not provider.enabled
         if not provider.enabled:
             provider.status = "disabled"
@@ -464,7 +469,12 @@ async def _create_provider(target, state: FSMContext) -> None:  # noqa: ANN001
     session = create_session()
     try:
         from sqlalchemy import select
+        from app.services.polza_only import POLICY_KEY
+        from app.services.settings_service import get_raw
 
+        if await get_raw(session, POLICY_KEY):
+            await target.message.answer('Сейчас выбран режим только Polza; другие подключения не добавляются.')
+            return
         existing = (
             await session.execute(select(Provider).where(Provider.name == data["p_name"]))
         ).scalar_one_or_none()

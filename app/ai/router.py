@@ -127,8 +127,13 @@ async def list_for_user(
             .order_by(AIModel.priority, AIModel.display_name)
         )
     ).all()
+    from app.services.settings_service import get_raw
+    from app.services.polza_only import POLICY_KEY
+    polza_only = bool(await get_raw(session, POLICY_KEY))
     result: list[tuple[AIModel, Provider, bool, bool]] = []
     for model, provider in rows:
+        if polza_only and provider.name != 'polza':
+            continue
         allowed = capabilities.can_use(model, plan)
         usable = allowed and registry.model_usable(model, provider, settings)
         result.append((model, provider, usable, allowed))

@@ -29,6 +29,13 @@ async def on_startup(bot: Bot, settings: Settings, dispatcher: Dispatcher) -> No
     await init_db()
     async with create_session() as session:
         await seed_database(session, settings)
+        from app.services import polza_only
+        await polza_only.apply(session, settings)
+        try:
+            await asyncio.wait_for(polza_only.refresh_catalog(session, settings), timeout=45)
+        except Exception:
+            await session.rollback()
+            logger.warning("Каталог Polza не обновлён; повторим при следующем запуске")
 
     from app.services.welcome_bonus import grant_existing
     granted = await grant_existing(create_session)
