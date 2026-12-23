@@ -100,8 +100,7 @@ async def default_models(callback: CallbackQuery, session, user: User, settings)
     b.button(text='🤖 AUTO', callback_data='u:default_pick:0')
     b.button(text='⬅️ Настройки', callback_data='m:settings')
     b.adjust(1)
-    await callback.answer()
-    await callback.message.answer(f'🤖 Модель по умолчанию для новых личных диалогов · {page+1}/{pages}\nСуществующие диалоги и группы не изменятся.', reply_markup=b.as_markup())
+    await _edit(callback, f'🤖 Модель по умолчанию для новых личных диалогов · {page+1}/{pages}\nСуществующие диалоги и группы не изменятся.', b.as_markup())
 
 
 @router.callback_query(F.data.startswith('u:default_pick:'))

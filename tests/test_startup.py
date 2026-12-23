@@ -118,7 +118,7 @@ async def test_startup_receives_settings_end_to_end(monkeypatch, settings, db):
     assert button.callback_data == "m:startup_menu"
 
 
-async def test_startup_menu_opens_new_message(monkeypatch):
+async def test_startup_menu_reuses_notification(monkeypatch):
     from app.handlers import start
 
     calls = []
@@ -128,7 +128,7 @@ async def test_startup_menu_opens_new_message(monkeypatch):
 
     monkeypatch.setattr(start, "show_menu", fake_show_menu)
     await start.cb_startup_menu("callback", "session", "user", "settings")
-    assert calls == [("callback", "session", "user", "settings", False)]
+    assert calls == [("callback", "session", "user", "settings", True)]
 
 
 async def test_owner_notification_passes_keyboard(monkeypatch):

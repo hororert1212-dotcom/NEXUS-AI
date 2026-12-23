@@ -78,3 +78,15 @@ def test_long_model_name_does_not_hide_other_chat_buttons():
     buttons = [button for row in kb.inline_keyboard for button in row]
     assert len(buttons[0].text) < 50
     assert {'c:memory', 'c:new', 'c:regen', 'm:menu'} <= {button.callback_data for button in buttons}
+
+
+async def test_default_model_navigation_edits_existing_menu(session, user_factory, settings, monkeypatch):
+    from app.ai import router as ai_router
+    user = await user_factory(user_id=77306)
+    monkeypatch.setattr(ai_router, 'list_for_user', AsyncMock(return_value=[]))
+    cb = callback('u:default_models:0')
+    cb.message.chat = SimpleNamespace(type='private', id=user.telegram_id)
+    await settings_handler.default_models(cb, session, user, settings)
+    cb.message.edit_text.assert_awaited_once()
+    cb.message.answer.assert_not_awaited()
+    cb.answer.assert_awaited_once()

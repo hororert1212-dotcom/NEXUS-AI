@@ -166,7 +166,7 @@ async def cb_startup_menu(
     user: User,
     settings: Settings,
 ) -> None:
-    await show_menu(callback, session, user, settings, edit=False)
+    await show_menu(callback, session, user, settings)
 
 
 @router.callback_query(F.data == "m:support")
