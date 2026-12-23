@@ -39,6 +39,27 @@ _member_persona_menus: dict[str, tuple[int, int, float]] = {}
 # Привязка ответов на приглашения защищает от случайного запуска ИИ по чужому ответу.
 _group_menu_prompts: dict[tuple[int, int], tuple[int, str, float]] = {}
 _group_history_menus: dict[str, tuple[int, int, float, str]] = {}
+# Сеанс принадлежит только автору в данной группе и действует ограниченное время.
+_group_chat_sessions: dict[tuple[int, int], float] = {}
+_GROUP_SESSION_SECONDS = 300
+
+
+def _group_session_active(chat_id: int, user_id: int) -> bool:
+    key = (chat_id, user_id)
+    if _group_chat_sessions.get(key, 0) <= time.monotonic():
+        _group_chat_sessions.pop(key, None)
+        return False
+    return True
+
+
+def _start_group_session(chat_id: int, user_id: int) -> None:
+    now = time.monotonic()
+    for key, expires in list(_group_chat_sessions.items()):
+        if expires <= now:
+            _group_chat_sessions.pop(key, None)
+    if len(_group_chat_sessions) >= 10000:
+        _group_chat_sessions.pop(next(iter(_group_chat_sessions)))
+    _group_chat_sessions[(chat_id, user_id)] = now + _GROUP_SESSION_SECONDS
 _PROMPT_PREFIXES = {'ask': '💬 Вопрос для бота:', 'search': '🔎 Поиск в архиве:', 'interval': '⏱ Свой интервал:'}
 
 
@@ -97,7 +118,7 @@ async def _show_settings(message: Message, session, settings: Settings, user_id:
     if lang == 'en':
         text = (f"⚙️ Group model: {model_label}\n🧹 Auto-delete: {cleanup_seconds} sec (0 — off)\n\n"
                 "⚙️ Settings for this group\n\n"
-                "💬 I respond only to /ai or replies to my messages; ordinary messages and @mentions are ignored.\n\n"
+                "💬 I respond to /ai and replies; during your 5-minute dialogue I can also respond to your ordinary messages if Privacy Mode is disabled.\n\n"
                 "New questions and answers are visible to group members via /history; private chats are not published. "
                 "Only the bot owner can change the payer. If the owner pays, only the owner can choose the group model and start AI dialogues.\n\n"
                 "Auto-delete: use the button or /autodelete@botname 5 m (0 — off). "
@@ -106,7 +127,7 @@ async def _show_settings(message: Message, session, settings: Settings, user_id:
     elif lang == 'kk':
         text = (f"⚙️ Топ моделі: {model_label}\n🧹 Автоөшіру: {cleanup_seconds} сек (0 — өшірулі)\n\n"
                 "⚙️ Осы топтың баптаулары\n\n"
-                "💬 Тек /ai командасына немесе менің хабарламама жауапқа жауап беремін; жай хабарламалар мен @атаулар ескерілмейді.\n\n"
+                "💬 /ai және ботқа жауаптар жұмыс істейді; 5 минуттық диалогта Privacy Mode өшірулі болса, жай хабарламаларыңызға да жауап беремін.\n\n"
                 "Жаңа сұраулар мен жауаптарды топ мүшелері /history арқылы көре алады; жеке диалогтар жарияланбайды. "
                 "Төлеушіні тек бот иесі өзгерте алады. Иесі төлесе, топ моделін таңдау және ЖИ диалогын бастау тек оған қолжетімді.\n\n"
                 "Автоөшіру: төмендегі түйме немесе /autodelete@botname 5 m (0 — өшіру). "
@@ -116,7 +137,7 @@ async def _show_settings(message: Message, session, settings: Settings, user_id:
         text = (f"⚙️ Модель группы: {model_label}\n"
                 f"🧹 Автоудаление: {cleanup_seconds} сек (0 — выключено)\n\n"
                 "⚙️ Настройки этой группы\n\n"
-                "💬 Отвечаю только на /ai или ответ на моё сообщение; обычные сообщения и @упоминания игнорирую.\n\n"
+                "💬 Отвечаю на /ai и ответы боту; в вашем 5-минутном диалоге также отвечаю на обычные сообщения, если Privacy Mode выключен.\n\n"
                 "Новые обращения к боту и ответы доступны участникам группы через /history; личные диалоги не публикуются. "
                 "Переключать оплату может только владелец бота. Если платит владелец, только он меняет модель группы и запускает диалог двух ИИ.\n\n"
                 "Автоудаление: кнопка ниже или /autodelete@имя_бота 5 мин (0 — выключить).\n"
@@ -187,6 +208,10 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
         if name.lower() in {"clear_my_group", "clear_group_all"}:
             scope = "all" if name.lower() == "clear_group_all" else "me"
             await _request_group_clear(message, user, settings, scope)
+            return
+        if name.lower() == "stop_group_chat":
+            stopped = _group_chat_sessions.pop((message.chat.id, user.telegram_id), None)
+            await message.answer('⏹ Ваш диалог в этой группе остановлен.' if stopped else 'У вас нет активного диалога в этой группе.')
             return
         if name.lower() == "ai_stop_all":
             if not await _is_admin(message.bot, message.chat.id, user.telegram_id, settings.owner_id):
@@ -298,6 +323,10 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
         return
     reply_to_bot = bool(reply and reply.from_user and reply.from_user.id == me.id)
     prompt = _directed_text(text, username, reply_to_bot, mode)
+    session_message = (prompt is None and not text.startswith('/') and reply is None
+                       and _group_session_active(message.chat.id, user.telegram_id))
+    if session_message:
+        prompt = text
     if prompt is None:
         return
     if not prompt:
@@ -338,7 +367,9 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
             config = await session.get(GroupSettings, message.chat.id, populate_existing=True)
             current_mode = config.response_mode if config else "mention"
             if _directed_text(text, username, reply_to_bot, current_mode) is None:
-                return
+                # Сеанс могли остановить или он истёк во время ожидания замка.
+                if not session_message or not _group_session_active(message.chat.id, user.telegram_id):
+                    return
             from app.ai import registry
             from app.ai.history import SYSTEM_PROMPT
             from app.ai.providers.base import ChatMessage
@@ -409,6 +440,7 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
             if not outcome.ok:
                 await message.answer(outcome.user_error or "Ошибка запроса.")
                 return
+            archive_failed = False
             if use_memory:
                 try:
                     from app.services.group_archive import save, subscription_plan
@@ -417,6 +449,9 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
                 except Exception:
                     await session.rollback()
                     logger.warning("Не удалось сохранить историю группы")
+                    archive_failed = True
+            if menu_ask:
+                _start_group_session(message.chat.id, user.telegram_id)
             parts = split_message(outcome.text, limit=STREAM_PART_LIMIT) if outcome.first_part_delivered else split_message(outcome.text)
             for part in parts[1:] if outcome.first_part_delivered else parts:
                 await message.answer(part, parse_mode=None)
@@ -428,11 +463,19 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
                 footer += f" · {outcome.latency_ms / 1000:.1f} с"
             if outcome.warnings:
                 footer += "\nℹ️ " + "; ".join(outcome.warnings)
-            controls = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            if not use_memory:
+                footer += {'ru': '\n🧠 Групповая память выключена: история и контекст этого запроса не сохраняются. Включите её в личном чате: Настройки → В группах.', 'en': '\n🧠 Group memory is off: this exchange is not saved. Enable it in private settings → Groups.', 'kk': '\n🧠 Топ жады өшірулі: бұл сұрау сақталмайды. Жеке баптаулар → Топтар арқылы қосыңыз.'}[lang]
+            elif archive_failed:
+                footer += {'ru': '\n⚠️ Не удалось сохранить этот ответ в общий архив. Контекст диалога мог сохраниться.', 'en': '\n⚠️ Could not save this answer to the group archive. Dialog context may have been saved.', 'kk': '\n⚠️ Жауапты ортақ мұрағатқа сақтау мүмкін болмады. Диалог контексті сақталған болуы мүмкін.'}[lang]
+            if menu_ask:
+                footer += {'ru': '\n💬 Диалог открыт на 5 минут для вас. Каждое сообщение — отдельный запрос по обычным правилам оплаты. Остановить можно кнопкой ниже.', 'en': '\n💬 Your dialogue is open for 5 minutes. Each message is a separate request charged normally. Stop it below.', 'kk': '\n💬 Диалог сіз үшін 5 минутқа ашылды. Әр хабарлама әдеттегі төлемі бар бөлек сұрау. Төменде тоқтатуға болады.'}[lang]
+            rows = [[InlineKeyboardButton(
                 text={'ru': '👥 Меню группы', 'en': '👥 Group menu', 'kk': '👥 Топ мәзірі'}[lang],
                 callback_data='g:menu:home'), InlineKeyboardButton(
-                text={'ru': '🎭 Мой персонаж', 'en': '🎭 My character', 'kk': '🎭 Менің кейіпкерім'}[lang], callback_data='g:my_persona')]])
-            await message.answer(footer, parse_mode=None, reply_markup=controls)
+                text={'ru': '🎭 Мой персонаж', 'en': '🎭 My character', 'kk': '🎭 Менің кейіпкерім'}[lang], callback_data='g:my_persona')]]
+            if _group_session_active(message.chat.id, user.telegram_id):
+                rows.append([InlineKeyboardButton(text={'ru': '⏹ Завершить мой диалог', 'en': '⏹ End my dialogue', 'kk': '⏹ Диалогымды аяқтау'}[lang], callback_data='g:menu:stopchat')])
+            await message.answer(footer, parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 async def _show_group_history(message: Message, session, query: str, lang: str = 'ru') -> None:
@@ -659,7 +702,7 @@ async def _show_personas(message, session, chat_id: int, *, edit: bool):
         'личные чаты и другие группы не изменяются. Меняют только администратор группы или владелец.\n\n'
         'Режим развлекательный, стиль не гарантируется моделью. «Дерзкий» может использовать мат, видимый всей группе. В обычном режиме действует личная настройка стиля участника; '
         'в остальных — стиль персонажа. Модель, память, лимиты и списание NC остаются прежними. '
-        'Бот отвечает только на /ai и ответы на свои сообщения.',
+        'Бот отвечает на /ai, ответы на свои сообщения и сообщения участника его активного диалога.',
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), edit=edit)
 
 
@@ -929,9 +972,9 @@ async def group_autodelete_select(callback: CallbackQuery, session, user: User, 
 
 def _group_menu_keyboard(lang: str = 'ru', username: str = '') -> InlineKeyboardMarkup:
     labels = {
-        'ru': ('💬 Спросить бота', '🎭 Мой персонаж', '📚 История группы', '🤝 Диалог двух ИИ', '🗑 Очистить мою память', '⚙️ Настройки группы', '❔ Как это работает'),
-        'en': ('💬 Ask the bot', '🎭 My character', '📚 Group history', '🤝 Two AI dialogue', '🗑 Clear my memory', '⚙️ Group settings', '❔ How it works'),
-        'kk': ('💬 Боттан сұрау', '🎭 Менің кейіпкерім', '📚 Топ тарихы', '🤝 Екі ЖИ диалогы', '🗑 Жадымды тазалау', '⚙️ Топ баптаулары', '❔ Нұсқаулық'),
+        'ru': ('💬 Начать диалог на 5 минут', '🎭 Мой персонаж', '📚 История группы', '🤝 Диалог двух ИИ', '🗑 Очистить мою память', '⚙️ Настройки группы', '❔ Как это работает'),
+        'en': ('💬 Start a 5-minute dialogue', '🎭 My character', '📚 Group history', '🤝 Two AI dialogue', '🗑 Clear my memory', '⚙️ Group settings', '❔ How it works'),
+        'kk': ('💬 5 минуттық диалог', '🎭 Менің кейіпкерім', '📚 Топ тарихы', '🤝 Екі ЖИ диалогы', '🗑 Жадымды тазалау', '⚙️ Топ баптаулары', '❔ Нұсқаулық'),
     }.get(lang, ())
     if not labels:
         return _group_menu_keyboard('ru', username)
@@ -950,23 +993,23 @@ def _group_menu_text(lang: str = 'ru') -> str:
                "Затем выберите действие ниже: задайте вопрос, выберите своего персонажа, откройте историю или диалог двух ИИ.\n\n"
                "⚙️ Настройки группы доступны администраторам. По умолчанию NC списываются с автора запроса; "
                "настройки плательщика сохраняются. Ответы и архив видны группе, личный чат отдельно.\n\n"
-               "Обычные сообщения и @упоминания не запускают ИИ. Можно также использовать /ai, "
+               "Обычные сообщения запускают ИИ только во время вашего 5-минутного диалога и при выключенном Privacy Mode; @упоминания отдельно не запускают ИИ. Можно использовать /ai, "
                "/group_settings, /duel и /group_help или ответить на сообщение бота. "
-               "Privacy Mode можно оставить включённым."),
+               "Для ответов на сообщения бота Privacy Mode можно оставить включённым."),
         'en': ("👥 Group menu · NEXUS AI\n\n"
                "👋 Open the bot privately and press /start, then choose an action below. "
                "Ask a question, choose your character, browse history or start a two-AI dialogue.\n\n"
                "⚙️ Group settings are for administrators. By default the requester pays in NC; "
                "existing payer settings remain. Answers and history are visible to the group; private chats stay separate.\n\n"
-               "Ordinary messages and @mentions do not start AI. You can also use /ai, /group_settings, "
-               "/duel or /group_help, or reply to the bot. Privacy Mode may remain enabled."),
+               "Your ordinary messages start AI only during your 5-minute dialogue and with Privacy Mode disabled; @mentions alone do not. You can also use /ai, /group_settings, "
+               "/duel or /group_help, or reply to the bot. Replies work with Privacy Mode enabled."),
         'kk': ("👥 Топ мәзірі · NEXUS AI\n\n"
                "👋 Алдымен ботты жеке чатта ашып, /start басыңыз. Содан кейін төменнен әрекетті таңдаңыз: "
                "сұрақ қойыңыз, кейіпкеріңізді таңдаңыз, тарихты немесе екі ЖИ диалогын ашыңыз.\n\n"
                "⚙️ Топ баптаулары әкімшілерге қолжетімді. Әдепкіде NC сұрау авторынан алынады; "
                "төлеуші баптаулары сақталады. Жауаптар мен тарих топқа көрінеді, жеке чат бөлек.\n\n"
-               "Жай хабарламалар мен @атаулар ЖИ-ді іске қоспайды. /ai, /group_settings, /duel, "
-               "/group_help командаларын қолдануға немесе ботқа жауап беруге болады. Privacy Mode қосулы қала алады."),
+               "Жай хабарламалар ЖИ-ді тек 5 минуттық диалогта және Privacy Mode өшірулі кезде іске қосады; @атаулар іске қоспайды. /ai, /group_settings, /duel, "
+               "/group_help командаларын қолдануға немесе ботқа жауап беруге болады. Жауаптар Privacy Mode қосулы кезде де жұмыс істейді."),
     }
     return texts.get(lang, texts['ru'])
 
@@ -1006,7 +1049,7 @@ async def _ask_for_menu_reply(callback, user_id: int, kind: str):
     if len(_group_menu_prompts) >= 10000:
         _group_menu_prompts.pop(next(iter(_group_menu_prompts)))
     messages = {
-        'ask': '💬 Вопрос для бота: ответьте на это сообщение своим вопросом. Ответ и возможное списание NC видны по обычным правилам группы. Приглашение только для вас, действует 10 минут.',
+        'ask': '💬 Вопрос для бота: ответьте на это сообщение, чтобы начать диалог на 5 минут. В течение сеанса ваши обычные сообщения без ответа другим людям могут запускать ИИ: каждый запрос оплачивается по правилам группы. Остановить можно кнопкой или /stop_group_chat. Для обычных сообщений администратор должен выключить Privacy Mode у BotFather; ответы на сообщения бота работают и при включённом режиме. Приглашение только для вас, действует 10 минут.',
         'search': '🔎 Поиск в архиве: ответьте на это сообщение словом или датой ГГГГ-ММ-ДД и словом. Результаты видны группе. Приглашение только для вас, действует 10 минут.',
         'interval': '⏱ Свой интервал: ответьте на это сообщение, например «30 сек», «5 мин», «2 ч» или «0» для отключения. Настраивается удаление сообщений бота только в этой группе. Действует 10 минут.',
     }
@@ -1033,6 +1076,12 @@ async def group_menu_admin(callback: CallbackQuery, session, user, settings):
     await _show_settings(callback.message, session, settings, user.telegram_id, edit=True)
 
 
+@router.callback_query(F.data == 'g:menu:stopchat')
+async def group_stop_chat(callback: CallbackQuery, user):
+    stopped = _group_chat_sessions.pop((callback.message.chat.id, user.telegram_id), None)
+    await callback.answer('Ваш диалог остановлен.' if stopped else 'У вас нет активного диалога.', show_alert=True)
+
+
 @router.callback_query(F.data == 'g:menu:clearme')
 async def group_menu_clear_personal(callback: CallbackQuery, user, settings):
     await callback.answer()
@@ -1044,7 +1093,7 @@ async def group_menu_help(callback: CallbackQuery):
     rows = [[InlineKeyboardButton(text='⬅️ Меню группы', callback_data='g:menu:home')]]
     await callback.answer()
     await show_menu(callback.message,
-        '❔ Меню группы\n\n«Спросить бота» откроет приглашение: ответьте на него своим вопросом. '
+        '❔ Меню группы\n\n«Начать диалог» откроет приглашение: ответьте на него своим вопросом. Диалог длится 5 минут; каждый запрос платный по правилам группы. Обычные сообщения видны боту только при выключенном Privacy Mode. '
         'Для новых участников сначала нужно открыть бота в личном чате и нажать «Старт». '
         '«Мой персонаж» меняет стиль только ваших ответов в этой группе. История доступна всем участникам. '
         'Очистка своей памяти требует отдельного подтверждения; настройки группы доступны администраторам. '
@@ -1082,6 +1131,9 @@ async def _render_history_menu(message, session, user_id: int, token: str, page:
         query = rest.strip()
     rows = await search(session, message.chat.id, query, day, limit=4, offset=page * 3)
     text = f'📚 Архив группы · страница {page + 1}\n'
+    prefs = await session.get(GroupPreferences, user_id)
+    if not group_memory.memory_on(prefs):
+        text += '\n🧠 Ваша групповая память выключена: новые запросы не сохраняются. Включите в личном чате: Настройки → В группах.\n'
     if saved[3]:
         text += f'Поиск: {saved[3]}\n'
     if not rows:

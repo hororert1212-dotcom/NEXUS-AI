@@ -47,7 +47,7 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
                     chat_id = int(method.chat_id)
                     sent = Message(message_id=method.message_id if action == 'editMessageText' else self.counter, date=datetime.now(timezone.utc),
                                    chat=Chat(id=chat_id, type='private' if chat_id > 0 else 'supergroup'),
-                                   text=method.text, reply_markup=method.reply_markup if isinstance(getattr(method, 'reply_markup', None), InlineKeyboardMarkup) else None)
+                                   from_user=User(id=bot.id, is_bot=True, first_name='Bot'), text=method.text, reply_markup=method.reply_markup if isinstance(getattr(method, 'reply_markup', None), InlineKeyboardMarkup) else None)
                     self.messages.append(sent)
                     return sent
                 if action == 'deleteMessage':
@@ -204,6 +204,72 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
             assert fake.calls[-1][1][-1].content == 'тест вопроса из меню'
             await dp.feed_update(bot, Update(update_id=520, message=own_question), settings=settings)
             assert len(fake.calls) == before + 1
+            # Первое сообщение из меню открыло сеанс: только этот участник и группа.
+            from app.handlers import groups as group_handlers
+            assert group_handlers._group_session_active(-100123, member.id)
+            paid_after_first = None
+            async with create_session() as session:
+                paid_after_first = (await session.get(DBUser, member.id)).credits
+            original_bot_answer = next(m for m in reversed(bot.session.messages) if m.text == 'Тестовый ответ')
+            followup = Message(message_id=260, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=member, text='продолжение без команды')
+            await dp.feed_update(bot, Update(update_id=5201, message=followup), settings=settings)
+            assert len(fake.calls) == before + 2
+            history_contents = [m.content for m in fake.calls[-1][1]]
+            assert 'тест вопроса из меню' in history_contents and 'продолжение без команды' in history_contents
+            async with create_session() as session:
+                from app.services.group_archive import search as archive_search
+                entries = await archive_search(session, -100123, 'продолжение без команды')
+                assert len(entries) == 1 and entries[0].answer == 'Тестовый ответ'
+                assert (await session.get(DBUser, member.id)).credits < paid_after_first
+            foreign_plain = Message(message_id=261, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=author, text='чужое обычное сообщение')
+            other_group = Message(message_id=262, date=datetime.now(timezone.utc), chat=Chat(id=-100124, type='supergroup'), from_user=member, text='другая группа')
+            reply_human = Message(message_id=263, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=member, text='другому человеку', reply_to_message=foreign_plain)
+            for n, msg in enumerate((foreign_plain, other_group, reply_human), 5202):
+                await dp.feed_update(bot, Update(update_id=n, message=msg), settings=settings)
+            assert len(fake.calls) == before + 2
+            session_footer = bot.session.messages[-1]
+            foreign_stop = CallbackQuery(id='foreign-stop-chat', from_user=author, chat_instance='group', message=session_footer, data='g:menu:stopchat')
+            await dp.feed_update(bot, Update(update_id=52041, callback_query=foreign_stop), settings=settings)
+            assert group_handlers._group_session_active(-100123, member.id)
+            stop = CallbackQuery(id='stop-chat', from_user=member, chat_instance='group', message=session_footer, data='g:menu:stopchat')
+            await dp.feed_update(bot, Update(update_id=5205, callback_query=stop), settings=settings)
+            assert not group_handlers._group_session_active(-100123, member.id)
+            await dp.feed_update(bot, Update(update_id=5206, message=followup), settings=settings)
+            assert len(fake.calls) == before + 2
+            # Ответ на реальное сообщение бота работает и после остановки сеанса.
+            direct = Message(message_id=264, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=member, text='ответ на сообщение бота', reply_to_message=original_bot_answer)
+            await dp.feed_update(bot, Update(update_id=5207, message=direct), settings=settings)
+            assert len(fake.calls) == before + 3
+            assert 'продолжение без команды' in [m.content for m in fake.calls[-1][1]]
+            async with create_session() as session:
+                assert len(await archive_search(session, -100123, 'ответ на сообщение бота')) == 1
+            # Истечение и перезапуск не запускают ИИ по обычной переписке.
+            import time
+            group_handlers._group_chat_sessions[(-100123, member.id)] = time.monotonic() - 1
+            await dp.feed_update(bot, Update(update_id=5208, message=followup), settings=settings)
+            assert len(fake.calls) == before + 3
+            # Выключенную личную групповую память не включаем молча: предупреждаем.
+            from app.database.models import GroupPreferences
+            async with create_session() as session:
+                prefs = await session.get(GroupPreferences, member.id)
+                if not prefs:
+                    prefs = GroupPreferences(user_id=member.id, memory_enabled=False, style='normal', length='standard')
+                    session.add(prefs)
+                else:
+                    prefs.memory_enabled = False
+                await session.commit()
+            disabled_question = Message(message_id=265, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=member, text='память выключена вопрос', reply_to_message=original_bot_answer)
+            await dp.feed_update(bot, Update(update_id=5209, message=disabled_question), settings=settings)
+            assert len(fake.calls) == before + 4
+            assert 'Групповая память выключена' in bot.session.messages[-1].text
+            assert 'продолжение без команды' not in [m.content for m in fake.calls[-1][1]]
+            disabled_history = CallbackQuery(id='disabled-history', from_user=member, chat_instance='group', message=group_main, data='g:menu:history')
+            await dp.feed_update(bot, Update(update_id=5210, callback_query=disabled_history), settings=settings)
+            assert 'Ваша групповая память выключена' in bot.session.messages[-1].text
+            async with create_session() as session:
+                assert await archive_search(session, -100123, 'память выключена вопрос') == []
+                (await session.get(GroupPreferences, member.id)).memory_enabled = True
+                await session.commit()
             # Обычный участник ищет и листает общий архив кнопками.
             from app.services.group_archive import save as archive_save
             async with create_session() as session:
