@@ -124,6 +124,10 @@ try {
     Write-Host 'Не запускайте одновременно другого бота с тем же токеном.'
     & $python (Join-Path $root 'scripts\windows_supervisor.py')
     $botExit = $LASTEXITCODE
+    if ($botExit -eq 75) {
+        # start.bat снова выполнит этот сценарий в том же окне консоли.
+        exit 75
+    }
     Write-Host "Управление ботом завершено (код $botExit)."
     if ($botExit -ne 0) { Pause-Window }
     exit $botExit

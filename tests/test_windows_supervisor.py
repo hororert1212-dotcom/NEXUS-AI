@@ -17,7 +17,8 @@ def test_restart_waits_for_stop_and_prevents_duplicate_if_stop_fails(monkeypatch
     supervisor.process = old
     popen = Mock()
     monkeypatch.setattr(subprocess, 'Popen', popen)
-    assert not supervisor.restart()
+    from scripts.windows_supervisor import perform_action
+    assert perform_action(supervisor, 'restart') is None
     old.send_signal.assert_called_once()
     popen.assert_not_called()
     assert supervisor.process is old
@@ -49,9 +50,11 @@ def test_stopped_bot_can_be_started_again(tmp_path):
         while not ready.exists() and time.monotonic() < deadline:
             time.sleep(.01)
         assert ready.exists()
-        assert supervisor.restart()
+        from scripts.windows_supervisor import perform_action, RESTART_EXIT_CODE
+        assert perform_action(supervisor, 'restart') == RESTART_EXIT_CODE
         assert first.poll() is not None
-        assert supervisor.process is not first
+        # Супервизор не запускает новую копию: управление получает лаунчер.
+        assert supervisor.process is first
     finally:
         if supervisor.process and supervisor.process.poll() is None:
             supervisor.process.terminate()
@@ -80,17 +83,18 @@ def test_control_shortcuts_use_virtual_keys_independent_of_keyboard_language():
 
 
 def test_shortcut_commands_stop_restart_and_safe_exit():
-    from scripts.windows_supervisor import perform_action
+    from scripts.windows_supervisor import perform_action, RESTART_EXIT_CODE
     supervisor = Mock()
     supervisor.stop.return_value = True
-    assert not perform_action(supervisor, 'stop')
+    assert perform_action(supervisor, 'stop') is None
     supervisor.stop.assert_called_once()
-    assert not perform_action(supervisor, 'restart')
-    supervisor.restart.assert_called_once()
+    assert perform_action(supervisor, 'restart') == RESTART_EXIT_CODE
+    supervisor.start.assert_not_called()
     supervisor.stop.return_value = False
-    assert not perform_action(supervisor, 'exit')
+    assert perform_action(supervisor, 'restart') is None
+    assert perform_action(supervisor, 'exit') is None
     supervisor.stop.return_value = True
-    assert perform_action(supervisor, 'exit')
+    assert perform_action(supervisor, 'exit') == 0
 
 
 def test_windows_console_control_temporarily_disables_processed_ctrl_c():

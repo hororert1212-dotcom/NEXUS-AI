@@ -4,10 +4,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_launcher_is_a_single_powershell_command():
+def test_launcher_reloads_script_on_full_restart():
     text = (ROOT / "start.bat").read_text(encoding="utf-8")
-    assert len(text.splitlines()) == 1
     assert "windows-launch.ps1" in text
+    assert ":restart" in text
+    assert "if %errorlevel%==75 goto restart" in text
+    assert "exit /b %errorlevel%" in text
 
 
 def test_updater_avoids_destructive_git_commands():
@@ -58,3 +60,10 @@ def test_manual_backup_launcher_uses_project_environment():
     assert 'scripts\\windows_backup.py" --create' in text
     assert '.venv-win\\Scripts\\python.exe' in text
     assert 'pause' in text
+
+
+def test_restart_returns_to_batch_before_normal_exit():
+    script = (ROOT / 'scripts/windows-launch.ps1').read_text(encoding='utf-8-sig')
+    assert 'if ($botExit -eq 75)' in script
+    assert 'exit 75' in script
+    assert script.index('if ($botExit -eq 75)') < script.index('if ($botExit -ne 0) { Pause-Window }')

@@ -11,6 +11,7 @@ from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parent.parent
 STOP_TIMEOUT = 30
+RESTART_EXIT_CODE = 75
 
 
 class BotSupervisor:
@@ -62,10 +63,6 @@ class BotSupervisor:
             return False
         return True
 
-    def restart(self) -> bool:
-        return self.start() if self.stop() else False
-
-
 def action_for_key(key_down: bool, virtual_key: int, modifiers: int) -> str | None:
     """Физические клавиши C/P/B с Ctrl; не зависит от языка раскладки."""
     ctrl = 0x0004 | 0x0008  # RIGHT_CTRL_PRESSED, LEFT_CTRL_PRESSED
@@ -75,16 +72,18 @@ def action_for_key(key_down: bool, virtual_key: int, modifiers: int) -> str | No
     return {0x43: 'stop', 0x50: 'restart', 0x42: 'exit'}.get(virtual_key)
 
 
-def perform_action(supervisor: BotSupervisor, action: str) -> bool:
-    """Возвращает True только когда можно безопасно выйти из управления."""
+def perform_action(supervisor: BotSupervisor, action: str) -> int | None:
+    """При перезапуске возвращает код лаунчеру только после остановки бота."""
     if action == 'restart':
-        supervisor.restart()
+        if supervisor.stop():
+            print('🔄 Полный перезапуск: проверка резервной копии и обновлений...', flush=True)
+            return RESTART_EXIT_CODE
     elif action == 'stop':
         if supervisor.stop():
             print('Бот остановлен.', flush=True)
-    elif action == 'exit':
-        return supervisor.stop()
-    return False
+    elif action == 'exit' and supervisor.stop():
+        return 0
+    return None
 
 
 @contextmanager
@@ -159,8 +158,10 @@ def fallback_loop(supervisor: BotSupervisor) -> int:
             return 1
         action = {'р': 'restart', 'r': 'restart', 'с': 'stop', 's': 'stop',
                   'в': 'exit', 'v': 'exit', 'q': 'exit'}.get(command)
-        if action and perform_action(supervisor, action):
-            return 0
+        if action:
+            result = perform_action(supervisor, action)
+            if result is not None:
+                return result
         if command and not action:
             print('Введите Р — перезапуск, С — остановка, В — выход.', flush=True)
 
@@ -176,8 +177,10 @@ def main() -> int:
             print('Ctrl+C — остановить, Ctrl+P — перезапустить, Ctrl+B — остановить и выйти. Enter не нужен.', flush=True)
             while True:
                 action = read_action()
-                if action and perform_action(supervisor, action):
-                    return 0
+                if action:
+                    result = perform_action(supervisor, action)
+                    if result is not None:
+                        return result
     except OSError as exc:
         print(f'⚠ Не удалось использовать сочетания клавиш: {exc}', flush=True)
         if supervisor.process is None:
