@@ -360,3 +360,15 @@ async def test_group_model_menu_reuses_settings_message(session, user_factory, s
     await groups.group_model_select(callback, session, owner, settings)
     assert "Настройки этой группы" in callback.message.edit_text.await_args.args[0]
     callback.message.answer.assert_not_awaited()
+
+
+async def test_group_settings_render_selected_language(session, user_factory, settings):
+    from app.handlers.groups import _show_settings
+    from app.services.settings_service import set_value
+    user = await user_factory(user_id=8117)
+    await set_value(session, f'interface_language:{user.telegram_id}', 'en')
+    message = SimpleNamespace(chat=SimpleNamespace(id=-8117), answer=AsyncMock())
+    await _show_settings(message, session, settings, user.telegram_id)
+    assert 'Settings for this group' in message.answer.await_args.args[0]
+    kb = message.answer.await_args.kwargs['reply_markup']
+    assert any(button.text == '📚 Group history' for row in kb.inline_keyboard for button in row)

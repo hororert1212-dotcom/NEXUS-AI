@@ -87,3 +87,20 @@ async def test_context_pruning_keeps_personal_dialog_and_uses_current_plan(sessi
     messages = (await session.execute(select(DialogMessage.content))).scalars().all()
     assert sorted(messages) == ['личное', 'новое']
     assert not (await session.execute(select(GroupDuelMemory))).scalars().all()
+
+
+async def test_group_history_translates_labels_not_archived_text(session, user_factory):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.handlers.groups import _show_group_history
+    user = await user_factory(user_id=83635)
+    await group_archive.save(session, -20, user.telegram_id, 'оригинальный вопрос', 'оригинальный ответ', 'free')
+    message = SimpleNamespace(chat=SimpleNamespace(id=-20), answer=AsyncMock())
+    await _show_group_history(message, session, '', 'en')
+    combined = '\n'.join(item.args[0] for item in message.answer.await_args_list)
+    assert 'Group history' in combined and 'Question: оригинальный вопрос' in combined
+    assert 'Answer: оригинальный ответ' in combined
+    message.answer.reset_mock()
+    await _show_group_history(message, session, '', 'kk')
+    combined = '\n'.join(item.args[0] for item in message.answer.await_args_list)
+    assert 'Топ тарихы' in combined and 'Сұрақ: оригинальный вопрос' in combined

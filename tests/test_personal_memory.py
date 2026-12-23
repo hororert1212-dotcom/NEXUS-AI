@@ -59,3 +59,15 @@ async def test_memory_callback_private_and_visible(session, user_factory):
     await cb_personal_memory(cb, session, user)
     assert await personal_memory.enabled(session, user.telegram_id)
     assert cb.answer.await_args.kwargs['show_alert'] is True
+
+
+async def test_memory_screen_localized_and_reuses_existing_message(session, user_factory):
+    from app.services.settings_service import set_value
+    user = await user_factory(user_id=81005)
+    await set_value(session, f'interface_language:{user.telegram_id}', 'en')
+    msg = SimpleNamespace(chat=SimpleNamespace(type='private'), answer=AsyncMock(), edit_text=AsyncMock())
+    cb = SimpleNamespace(data='c:memory:off', message=msg, answer=AsyncMock())
+    await cb_personal_memory(cb, session, user)
+    assert 'conversation is still saved' in msg.edit_text.await_args.args[0]
+    assert not await personal_memory.enabled(session, user.telegram_id)
+    msg.answer.assert_not_awaited()

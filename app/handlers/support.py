@@ -20,7 +20,8 @@ from app.keyboards.user import (
     ticket_view_kb,
 )
 from app.services import notifications, support as support_service
-from app.services.support_language import text as support_text, categories as support_categories
+from app.services.support_language import text as support_text, categories as support_categories, statuses as support_statuses
+from app.services.interface_language import language as interface_language
 from app.services.support import CATEGORY_LABELS, STATUS_LABELS
 from app.states import SupportStates
 from app.utils.text import split_message, truncate
@@ -259,6 +260,7 @@ async def cb_list(
     session: "AsyncSession",
     user: User,
 ) -> None:
+    lang = await interface_language(session, user.telegram_id)
     page = int(callback.data.split(":")[2] or 0)
     from app.database.repositories import tickets as tickets_repo
 
@@ -272,8 +274,8 @@ async def cb_list(
     total_pages = max(1, (len(rows) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = max(0, min(page, total_pages - 1))
     chunk = rows[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
-    markup = ticket_list_kb(chunk, page, total_pages)
-    text = "📂 <b>Мои обращения</b>" if rows else "📂 <b>Мои обращения</b>\n\nОбращений пока нет."
+    markup = ticket_list_kb(chunk, page, total_pages, lang)
+    text = support_text(lang, 'list') + ('' if rows else support_text(lang, 'list_empty'))
     try:
         await callback.message.edit_text(text, reply_markup=markup)
         await callback.answer()
@@ -298,12 +300,13 @@ async def cb_view(
     session: "AsyncSession",
     user: User,
 ) -> None:
+    lang = await interface_language(session, user.telegram_id)
     number = int(callback.data.split(":")[2])
     ticket = await _load_ticket(session, user, number)
     if ticket is None:
-        await callback.answer("Обращение не найдено", show_alert=True)
+        await callback.answer(support_text(lang, 'not_found'), show_alert=True)
         return
-    text = _ticket_text(ticket)
+    text = _ticket_text(ticket, lang)
     from datetime import datetime
 
     reopen = bool(
@@ -312,7 +315,7 @@ async def cb_view(
         and ticket.reopen_until > datetime.utcnow()
     )
     can_rate = ticket.status == "closed" and ticket.rating is None
-    markup = ticket_view_kb(number, ticket.status, reopen, can_rate)
+    markup = ticket_view_kb(number, ticket.status, reopen, can_rate, lang)
     try:
         await callback.message.edit_text(text, reply_markup=markup)
         await callback.answer()
@@ -322,37 +325,38 @@ async def cb_view(
         await callback.answer()
 
 
-def _ticket_text(ticket) -> str:
+def _ticket_text(ticket, lang: str = 'ru') -> str:
     lines = [
-        f"🎫 <b>Обращение №{ticket.number}</b>",
-        f"Статус: {STATUS_LABELS.get(ticket.status, ticket.status)}",
-        f"Категория: {CATEGORY_LABELS.get(ticket.category, ticket.category)}",
-        f"Создано: {ticket.created_at:%d.%m.%Y %H:%M} UTC",
+        f"🎫 <b>{support_text(lang, 'ticket')} №{ticket.number}</b>",
+        f"{support_text(lang, 'status')}: {support_statuses(lang).get(ticket.status, ticket.status)}",
+        f"{support_text(lang, 'category')}: {support_categories(lang).get(ticket.category, ticket.category)}",
+        f"{support_text(lang, 'created_label')}: {ticket.created_at:%d.%m.%Y %H:%M} UTC",
         "",
     ]
     for m in ticket.messages:
         if m.author_type == "note":
-            continue  # внутренние заметки не показываем
-        who = "Вы" if m.author_type == "user" else "🛟 Поддержка"
+            continue
+        who = support_text(lang, 'you') if m.author_type == "user" else support_text(lang, 'support')
         if m.text:
             lines.append(f"<b>{who}:</b> {m.text}")
         if m.attachment_kind:
             lines.append(f"{who}: 📎 {m.attachment_kind} {m.attachment_name or ''}")
         lines.append("")
     if ticket.rating:
-        lines.append(f"⭐ Ваша оценка: {ticket.rating}/5")
+        lines.append(f"⭐ {support_text(lang, 'rating')}: {ticket.rating}/5")
     return "\n".join(lines)
 
 
 @router.callback_query(F.data.startswith("t:reply:"))
 async def cb_reply_start(
-    callback: CallbackQuery, state: FSMContext
+    callback: CallbackQuery, state: FSMContext, session: "AsyncSession", user: User
 ) -> None:
+    lang = await interface_language(session, user.telegram_id)
     number = int(callback.data.split(":")[2])
     await state.set_state(SupportStates.reply)
-    await state.update_data(reply_to=number)
+    await state.update_data(reply_to=number, support_language=lang)
     await callback.answer()
-    await callback.message.answer(f"✉️ Ваш ответ в обращение №{number}:")
+    await callback.message.answer(support_text(lang, 'reply_prompt').format(number=number))
 
 
 @router.message(SupportStates.reply, F.text | F.photo | F.document | F.voice)
@@ -364,11 +368,12 @@ async def cb_reply_send(
     settings: Settings,
 ) -> None:
     data = await state.get_data()
+    lang = data.get('support_language', 'ru')
     number = data.get("reply_to")
     ticket = await _load_ticket(session, user, int(number))
     if ticket is None:
         await state.clear()
-        await message.answer("Обращение не найдено.")
+        await message.answer(support_text(lang, 'not_found') + '.')
         return
 
     attachment = None
@@ -396,7 +401,7 @@ async def cb_reply_send(
         session, ticket, user, text=text, attachment=attachment
     )
     await state.clear()
-    await message.answer(f"✅ Ответ отправлен в обращение №{ticket.number}.")
+    await message.answer(support_text(lang, 'reply_sent').format(number=ticket.number))
 
     # Уведомляем сотрудников
     target = settings.notify_target
@@ -411,19 +416,28 @@ async def cb_reply_send(
             pass
 
 
+async def _replace_support_screen(callback: CallbackQuery, text: str, markup=None) -> None:
+    try:
+        await callback.message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest as exc:
+        if 'not modified' not in str(exc).lower():
+            await callback.message.answer(text, reply_markup=markup)
+
+
 @router.callback_query(F.data.startswith("t:close:"))
 async def cb_close(
     callback: CallbackQuery,
     session: "AsyncSession",
     user: User,
 ) -> None:
+    lang = await interface_language(session, user.telegram_id)
     number = int(callback.data.split(":")[2])
     ticket = await _load_ticket(session, user, number)
     if ticket is None:
-        await callback.answer("Не найдено", show_alert=True)
+        await callback.answer(support_text(lang, 'not_found'), show_alert=True)
         return
     await support_service.close_ticket(session, ticket)
-    await callback.answer("Обращение закрыто")
+    await callback.answer(support_text(lang, 'closed'))
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
     kb = InlineKeyboardMarkup(
@@ -433,16 +447,12 @@ async def cb_close(
                 for i in range(1, 6)
             ],
             [
-                InlineKeyboardButton(text="🔄 Открыть заново", callback_data=f"t:reopen:{number}"),
-                InlineKeyboardButton(text="🏠 Меню", callback_data="m:support"),
+                InlineKeyboardButton(text=support_text(lang, 'reopen'), callback_data=f"t:reopen:{number}"),
+                InlineKeyboardButton(text=support_text(lang, 'home'), callback_data="m:support"),
             ],
         ]
     )
-    await callback.message.answer(
-        f"✅ Обращение №{number} закрыто.\n"
-        "Оцените качество помощи от 1 до 5:",
-        reply_markup=kb,
-    )
+    await _replace_support_screen(callback, support_text(lang, 'closed_rate').format(number=number), kb)
 
 
 @router.callback_query(F.data.startswith("t:reopen:"))
@@ -451,18 +461,19 @@ async def cb_reopen(
     session: "AsyncSession",
     user: User,
 ) -> None:
+    lang = await interface_language(session, user.telegram_id)
     number = int(callback.data.split(":")[2])
     ticket = await _load_ticket(session, user, number)
     if ticket is None:
-        await callback.answer("Не найдено", show_alert=True)
+        await callback.answer(support_text(lang, 'not_found'), show_alert=True)
         return
     ok = await support_service.reopen_ticket(session, ticket)
     if ok:
-        await callback.answer("Обращение открыто заново")
-        await callback.message.answer(f"🔄 Обращение №{number} открыто заново.")
+        await callback.answer(support_text(lang, 'reopened'))
+        await _replace_support_screen(callback, _ticket_text(ticket, lang), ticket_view_kb(number, ticket.status, False, False, lang))
     else:
         await callback.answer(
-            "Повторное открытие возможно только в течение 24 часов",
+            support_text(lang, 'reopen_expired'),
             show_alert=True,
         )
 
@@ -473,19 +484,20 @@ async def cb_rate(
     session: "AsyncSession",
     user: User,
 ) -> None:
+    lang = await interface_language(session, user.telegram_id)
     parts = callback.data.split(":")
     number, rating = int(parts[2]), int(parts[3])
     ticket = await _load_ticket(session, user, number)
     if ticket is None:
-        await callback.answer("Не найдено", show_alert=True)
+        await callback.answer(support_text(lang, 'not_found'), show_alert=True)
         return
     ok = await support_service.set_rating(session, ticket, rating)
     if ok:
-        await callback.answer(f"Спасибо за оценку: {rating}/5")
-        await callback.message.answer(f"⭐ Спасибо! Оценка {rating}/5 сохранена.")
+        await callback.answer(support_text(lang, 'rated').format(rating=rating))
+        await _replace_support_screen(callback, support_text(lang, 'rating_saved').format(rating=rating), support_menu_kb(lang))
     else:
         await callback.answer(
-            "Оценка доступна только для закрытых обращений", show_alert=True
+            support_text(lang, 'rating_unavailable'), show_alert=True
         )
 
 
@@ -498,7 +510,7 @@ FAQ_TEXT = (
     "суточные — в 00:00 UTC. См. ⚡ Лимиты.\n\n"
     "3️⃣ <b>Нейросеть не отвечает</b> — подождите или выберите другую "
     "модель в 💬 Общение → 🤖 Модель.\n\n"
-    "4️⃣ <b>Как получить бесплатный доступ</b> — акция TRIAL за 9 ⭐ "
+    "4️⃣ <b>Пробный доступ</b> — акция TRIAL за 9 ⭐ "
     "(однократно для новых пользователей).\n\n"
     "5️⃣ <b>Удаление данных</b> — ⚙️ Настройки → 🗑 Удалить мои данные."
 )
@@ -515,13 +527,39 @@ GUIDE_TEXT = (
 )
 
 
+FAQ_TRANSLATIONS = {
+    'en': ("❓ <b>FAQ</b>\n\n"
+           "1️⃣ <b>Subscription missing</b> — check /start → Subscriptions. If payment succeeded but activation did not, create a payment support request.\n\n"
+           "2️⃣ <b>Limits exhausted</b> — five-hour limits reset every five hours; daily limits reset at 00:00 UTC. See Limits.\n\n"
+           "3️⃣ <b>AI not responding</b> — wait or select another model.\n\n"
+           "4️⃣ <b>Trial</b> — TRIAL costs 9 ⭐ and is available once for new users.\n\n"
+           "5️⃣ <b>Delete data</b> — Settings → Delete my data."),
+    'kk': ("❓ <b>Жиі сұрақтар</b>\n\n"
+           "1️⃣ <b>Жазылым келмеді</b> — /start → Жазылымдар бөлімін тексеріңіз. Төлем жасалып, жазылым қосылмаса, төлем бойынша өтініш жасаңыз.\n\n"
+           "2️⃣ <b>Лимиттер таусылды</b> — бес сағаттық лимиттер әр 5 сағат сайын, тәуліктік лимиттер 00:00 UTC кезінде жаңарады. Лимиттер бөлімін қараңыз.\n\n"
+           "3️⃣ <b>ЖИ жауап бермейді</b> — күтіңіз немесе басқа модель таңдаңыз.\n\n"
+           "4️⃣ <b>Сынақ жазылымы</b> — TRIAL 9 ⭐ тұрады және жаңа пайдаланушыға бір рет қолжетімді.\n\n"
+           "5️⃣ <b>Деректерді өшіру</b> — Баптаулар → Деректерімді өшіру."),
+}
+GUIDE_TRANSLATIONS = {
+    'en': ("📖 <b>Guide</b>\n\n1. Open Chat and send a message.\n2. Choose a model or use AUTO.\n"
+           "3. Send photos and documents directly in the chat.\n4. Check limits and NC in Profile.\n5. Contact Support with questions.\n\n"
+           "Commands: /start — menu, /new — new chat, /models — models, /help — help, /paysupport — payments."),
+    'kk': ("📖 <b>Нұсқаулық</b>\n\n1. Чатты ашып, хабарлама жіберіңіз.\n2. Модель таңдаңыз немесе AUTO қолданыңыз.\n"
+           "3. Фото мен құжаттарды чатқа тікелей жіберіңіз.\n4. Лимиттер мен NC балансын Профильден тексеріңіз.\n5. Сұрақтар үшін Қолдау қызметіне жазыңыз.\n\n"
+           "Командалар: /start — мәзір, /new — жаңа диалог, /models — модельдер, /help — көмек, /paysupport — төлемдер."),
+}
+
+
 @router.callback_query(F.data == "t:faq")
-async def cb_faq(callback: CallbackQuery) -> None:
-    await callback.message.answer(FAQ_TEXT, reply_markup=support_menu_kb())
+async def cb_faq(callback: CallbackQuery, session: "AsyncSession", user: User) -> None:
+    lang = await interface_language(session, user.telegram_id)
+    await _replace_support_screen(callback, FAQ_TRANSLATIONS.get(lang, FAQ_TEXT), support_menu_kb(lang))
     await callback.answer()
 
 
 @router.callback_query(F.data == "t:guide")
-async def cb_guide(callback: CallbackQuery) -> None:
-    await callback.message.answer(GUIDE_TEXT, reply_markup=support_menu_kb())
+async def cb_guide(callback: CallbackQuery, session: "AsyncSession", user: User) -> None:
+    lang = await interface_language(session, user.telegram_id)
+    await _replace_support_screen(callback, GUIDE_TRANSLATIONS.get(lang, GUIDE_TEXT), support_menu_kb(lang))
     await callback.answer()

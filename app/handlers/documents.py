@@ -20,6 +20,7 @@ from app.states import DocAskStates
 from app.utils import files as files_utils
 from app.utils.text import split_message
 from app.services.message_cleanup import preserve_ai_response
+from app.services.interface_language import language as interface_language
 from app.services.display_currency import format_charge
 from app.utils.request_progress import run_with_progress
 
@@ -92,6 +93,7 @@ async def _run_doc_action(
             max_user_text=settings.max_doc_chars + 500, on_reserved=on_reserved,
         ),
         format_charge=lambda amount: format_charge(session, user.telegram_id, amount),
+        lang=await interface_language(session, user.telegram_id),
     )
     if not outcome.ok:
         await target.answer(outcome.user_error or "Ошибка обработки документа.")
@@ -168,6 +170,7 @@ async def on_document(
                 max_user_text=settings.max_doc_chars + 500, on_reserved=on_reserved,
             ),
             format_charge=lambda amount: format_charge(session, user.telegram_id, amount),
+            lang=await interface_language(session, user.telegram_id),
         )
         if not outcome.ok:
             await message.answer(outcome.user_error or "Ошибка.")

@@ -230,3 +230,43 @@ async def test_planned_generation_is_honestly_labelled_and_reuses_menu(session, 
     await set_value(session, f'interface_language:{user.telegram_id}', 'kk')
     await _make_handler('m:video')(cb, session, user)
     assert 'әлі іске асырылмаған' in cb.message.edit_text.await_args.args[0]
+
+
+def test_support_ticket_translation_preserves_user_text_and_hides_notes():
+    from datetime import datetime
+    from app.handlers.support import _ticket_text
+    ticket = SimpleNamespace(number=123, status='in_progress', category='payment',
+                             created_at=datetime(2026, 1, 2, 3, 4), rating=None,
+                             messages=[SimpleNamespace(author_type='user', text='Моё сообщение', attachment_kind=None),
+                                       SimpleNamespace(author_type='note', text='internal secret', attachment_kind=None)])
+    text = _ticket_text(ticket, 'en')
+    assert 'Request №123' in text and 'In progress' in text and 'Payment problem' in text
+    assert 'Моё сообщение' in text and 'internal secret' not in text
+    text = _ticket_text(ticket, 'kk')
+    assert 'Өтініш №123' in text and 'Қаралуда' in text and 'Моё сообщение' in text
+
+
+async def test_support_ticket_actions_use_same_screen_and_keep_ownership(session, user_factory, settings):
+    from app.handlers import support
+    from app.services import support as support_service
+    from app.services.settings_service import set_value
+    owner = await user_factory(user_id=77315)
+    outsider = await user_factory(user_id=77316)
+    await set_value(session, f'interface_language:{owner.telegram_id}', 'en')
+    ticket = await support_service.create_ticket(session, owner, 'other', 'Actual user text', settings=settings)
+    cb = callback(f't:close:{ticket.number}')
+    await support.cb_close(cb, session, outsider)
+    assert cb.answer.await_args.kwargs['show_alert']
+    cb.message.edit_text.assert_not_awaited()
+    cb.answer.reset_mock()
+    await support.cb_close(cb, session, owner)
+    assert 'is closed' in cb.message.edit_text.await_args.args[0]
+    cb.data = f't:reopen:{ticket.number}'
+    await support.cb_reopen(cb, session, owner)
+    assert 'Actual user text' in cb.message.edit_text.await_args.args[0]
+    cb.data = f't:close:{ticket.number}'
+    await support.cb_close(cb, session, owner)
+    cb.data = f't:rate:{ticket.number}:5'
+    await support.cb_rate(cb, session, owner)
+    assert '5/5 rating' in cb.message.edit_text.await_args.args[0]
+    cb.message.answer.assert_not_awaited()

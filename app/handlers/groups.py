@@ -17,6 +17,7 @@ from sqlalchemy import select, update
 from app.config import Settings
 from app.database.models import AIModel, Dialog, GroupAccountLink, GroupDialog, GroupModelSetting, GroupPreferences, GroupSettings, Provider, User
 from app.services import chat_service, group_requests, group_memory
+from app.services.interface_language import language as interface_language
 from app.services.display_currency import format_charge
 from app.utils.request_progress import STREAM_PART_LIMIT, run_with_progress
 from app.utils.text import split_message
@@ -53,17 +54,17 @@ async def _is_admin(bot, chat_id: int, user_id: int, owner_id: int) -> bool:
         return False  # если Telegram не подтвердил права, ничего не меняем
 
 
-def _settings_keyboard(config: GroupSettings, owner: bool) -> InlineKeyboardMarkup:
-    payer = "владелец" if config.payer_mode == "owner" else "автор запроса"
-    rows = [
-        [InlineKeyboardButton(text=f"Оплата: {payer}" + ("" if owner else " 🔒"), callback_data="g:payer")],
-        [InlineKeyboardButton(text="🤖 Модель группы", callback_data="g:models:0")],
-        [InlineKeyboardButton(text="📚 История группы", callback_data="g:history")],
-        [InlineKeyboardButton(text="🧹 Автоудаление в группе", callback_data="g:autodelete")],
-        [InlineKeyboardButton(text="🗑 Удалить сообщения бота", callback_data="g:clean_bot")],
-        [InlineKeyboardButton(text="⏹ Остановить все AI-запросы группы", callback_data="g:stop_all:confirm")],
-        [InlineKeyboardButton(text="❔ Помощь", callback_data="g:help")],
-    ]
+def _settings_keyboard(config: GroupSettings, owner: bool, lang: str = 'ru') -> InlineKeyboardMarkup:
+    labels = {
+        'ru': ('Оплата', 'владелец', 'автор запроса', '🤖 Модель группы', '📚 История группы', '🧹 Автоудаление в группе', '🗑 Удалить сообщения бота', '⏹ Остановить все AI-запросы группы', '❔ Помощь'),
+        'en': ('Payer', 'owner', 'request author', '🤖 Group model', '📚 Group history', '🧹 Group auto-delete', '🗑 Delete bot messages', '⏹ Stop all AI requests in group', '❔ Help'),
+        'kk': ('Төлеуші', 'иесі', 'сұрау авторы', '🤖 Топ моделі', '📚 Топ тарихы', '🧹 Топтағы автоөшіру', '🗑 Бот хабарламаларын өшіру', '⏹ Топтағы барлық ЖИ сұрауын тоқтату', '❔ Көмек'),
+    }
+    payer_label, owner_label, author_label, *buttons = labels.get(lang, labels['ru'])
+    payer = owner_label if config.payer_mode == "owner" else author_label
+    rows = [[InlineKeyboardButton(text=f"{payer_label}: {payer}" + ("" if owner else " 🔒"), callback_data="g:payer")]]
+    for title, target in zip(buttons, ('g:models:0', 'g:history', 'g:autodelete', 'g:clean_bot', 'g:stop_all:confirm', 'g:help')):
+        rows.append([InlineKeyboardButton(text=title, callback_data=target)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -75,22 +76,46 @@ async def _show_settings(message: Message, session, settings: Settings, user_id:
         await session.flush()
     chosen = await session.get(GroupModelSetting, message.chat.id)
     model = await session.get(AIModel, chosen.model_id) if chosen and chosen.model_id is not None else None
-    model_label = model.display_name if model else ("удалена — выберите другую" if chosen else "глобальная по умолчанию")
+    lang = await interface_language(session, user_id)
+    empty_model = {
+        'ru': ('удалена — выберите другую', 'глобальная по умолчанию'),
+        'en': ('removed — select another', 'global default'),
+        'kk': ('жойылған — басқасын таңдаңыз', 'жалпы әдепкі модель'),
+    }
+    model_label = model.display_name if model else empty_model[lang][0 if chosen else 1]
     from app.services.message_cleanup import manager
     cleanup_seconds = manager.chat_intervals.get(message.chat.id, manager.interval)
-    await show_menu(message,
-        f"⚙️ Модель группы: {model_label}\n"
-        f"🧹 Автоудаление: {cleanup_seconds} сек (0 — выключено)\n\n"
-        "⚙️ Настройки этой группы\n\n"
-        "💬 Отвечаю только на /ai или ответ на моё сообщение; обычные сообщения и @упоминания игнорирую.\n\n"
-        "Новые обращения к боту и ответы доступны участникам группы через /history; личные диалоги не публикуются. "
-        "Переключать оплату может только владелец бота. Если платит владелец, только он меняет модель группы и запускает диалог двух ИИ.\n\n"
-        "Автоудаление: кнопка ниже или /autodelete@имя_бота 5 мин (0 — выключить).\n"
-        "При оплате автором его личная модель для групп имеет приоритет над моделью группы. "
-        "Личные настройки: откройте меня в личном чате → ⚙️ Настройки → 👥 В группах. "
-        "Команда /ai и ответы боту работают при включённом Privacy Mode.",
-        reply_markup=_settings_keyboard(config, user_id == settings.owner_id), edit=edit,
-    )
+    if lang == 'en':
+        text = (f"⚙️ Group model: {model_label}\n🧹 Auto-delete: {cleanup_seconds} sec (0 — off)\n\n"
+                "⚙️ Settings for this group\n\n"
+                "💬 I respond only to /ai or replies to my messages; ordinary messages and @mentions are ignored.\n\n"
+                "New questions and answers are visible to group members via /history; private chats are not published. "
+                "Only the bot owner can change the payer. If the owner pays, only the owner can choose the group model and start AI dialogues.\n\n"
+                "Auto-delete: use the button or /autodelete@botname 5 m (0 — off). "
+                "When the author pays, their personal group model takes priority over the group model. "
+                "Personal settings: open the bot privately → Settings → Groups. Privacy Mode supports /ai and replies.")
+    elif lang == 'kk':
+        text = (f"⚙️ Топ моделі: {model_label}\n🧹 Автоөшіру: {cleanup_seconds} сек (0 — өшірулі)\n\n"
+                "⚙️ Осы топтың баптаулары\n\n"
+                "💬 Тек /ai командасына немесе менің хабарламама жауапқа жауап беремін; жай хабарламалар мен @атаулар ескерілмейді.\n\n"
+                "Жаңа сұраулар мен жауаптарды топ мүшелері /history арқылы көре алады; жеке диалогтар жарияланбайды. "
+                "Төлеушіні тек бот иесі өзгерте алады. Иесі төлесе, топ моделін таңдау және ЖИ диалогын бастау тек оған қолжетімді.\n\n"
+                "Автоөшіру: төмендегі түйме немесе /autodelete@botname 5 m (0 — өшіру). "
+                "Автор төлесе, оның жеке топ моделі топ моделінен басым болады. "
+                "Жеке баптаулар: боттың жеке чаты → Баптаулар → Топтарда. Privacy Mode кезінде /ai мен жауаптар жұмыс істейді.")
+    else:
+        text = (f"⚙️ Модель группы: {model_label}\n"
+                f"🧹 Автоудаление: {cleanup_seconds} сек (0 — выключено)\n\n"
+                "⚙️ Настройки этой группы\n\n"
+                "💬 Отвечаю только на /ai или ответ на моё сообщение; обычные сообщения и @упоминания игнорирую.\n\n"
+                "Новые обращения к боту и ответы доступны участникам группы через /history; личные диалоги не публикуются. "
+                "Переключать оплату может только владелец бота. Если платит владелец, только он меняет модель группы и запускает диалог двух ИИ.\n\n"
+                "Автоудаление: кнопка ниже или /autodelete@имя_бота 5 мин (0 — выключить).\n"
+                "При оплате автором его личная модель для групп имеет приоритет над моделью группы. "
+                "Личные настройки: откройте меня в личном чате → ⚙️ Настройки → 👥 В группах. "
+                "Команда /ai и ответы боту работают при включённом Privacy Mode.")
+    await show_menu(message, text, reply_markup=_settings_keyboard(config, user_id == settings.owner_id, lang), edit=edit)
+
 
 
 def _directed_text(text: str, username: str, reply_to_bot: bool, mode: str) -> Optional[str]:
@@ -192,7 +217,7 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
             await prepare(message, user.telegram_id)
             return
         if name.lower() == "history":
-            await _show_group_history(message, session, text.partition(" ")[2])
+            await _show_group_history(message, session, text.partition(" ")[2], await interface_language(session, user.telegram_id))
             return
         if name.lower() == "group_settings":
             if await _is_admin(message.bot, message.chat.id, user.telegram_id, settings.owner_id):
@@ -279,14 +304,16 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
                     await message.answer("⚠️ Выбранная модель недоступна. Проверьте личные настройки или /group_settings.")
                     return
             use_memory = group_memory.memory_on(prefs)
+            lang = await interface_language(session, user.telegram_id)
             if use_memory and message.chat.id not in _archive_notified:
                 _archive_notified.add(message.chat.id)
                 try:
-                    await message.answer(
-                        "📚 Новые обращения к боту и его ответы сохраняются и доступны всем участникам этой группы через /history. "
-                        "Срок зависит от тарифа автора: FREE — 48 часов, TRIAL — 7 дней, PREMIUM — 30 дней, PRO — 6 месяцев. "
-                        "При отключённой групповой памяти новые записи не сохраняются."
-                    )
+                    notice = {
+                        'ru': "📚 Новые обращения к боту и его ответы сохраняются и доступны всем участникам этой группы через /history. Срок зависит от тарифа автора: FREE — 48 часов, TRIAL — 7 дней, PREMIUM — 30 дней, PRO — 6 месяцев. При отключённой групповой памяти новые записи не сохраняются.",
+                        'en': "📚 New questions to the bot and its answers are saved and available to all members of this group via /history. The author's plan determines retention: FREE — 48 hours, TRIAL — 7 days, PREMIUM — 30 days, PRO — 6 months. New records are not saved when group memory is disabled.",
+                        'kk': "📚 Ботқа жаңа сұраулар мен оның жауаптары сақталады және /history арқылы осы топтың барлық мүшесіне қолжетімді. Сақтау мерзімі автор тарифіне байланысты: FREE — 48 сағат, TRIAL — 7 күн, PREMIUM — 30 күн, PRO — 6 ай. Топ жады өшірулі болса, жаңа жазбалар сақталмайды.",
+                    }
+                    await message.answer(notice[lang])
                 except Exception:
                     _archive_notified.discard(message.chat.id)
                     raise
@@ -307,6 +334,7 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
                 ),
                 streaming=True,
                 format_charge=lambda amount: format_charge(session, user.telegram_id, amount),
+                lang=lang,
             )
             if not outcome.ok:
                 await message.answer(outcome.user_error or "Ошибка запроса.")
@@ -322,7 +350,8 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
             parts = split_message(outcome.text, limit=STREAM_PART_LIMIT) if outcome.first_part_delivered else split_message(outcome.text)
             for part in parts[1:] if outcome.first_part_delivered else parts:
                 await message.answer(part, parse_mode=None)
-            who = "владелец" if payer != user.telegram_id else "автор"
+            payer_names = {'ru': ('автор', 'владелец'), 'en': ('author', 'owner'), 'kk': ('автор', 'иесі')}
+            who = payer_names[lang][payer != user.telegram_id]
             cost = await format_charge(session, user.telegram_id, outcome.credits_spent)
             footer = f"🤖 {outcome.model.display_name if outcome.model else '—'} · {cost} ({who})"
             if outcome.latency_ms:
@@ -332,19 +361,25 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
             await message.answer(footer, parse_mode=None)
 
 
-async def _show_group_history(message: Message, session, query: str) -> None:
+async def _show_group_history(message: Message, session, query: str, lang: str = 'ru') -> None:
     """Последние совпадения только этого чата; дата в UTC, ключевые слова буквально."""
     from app.services.group_archive import search
+    labels = {
+        'ru': ('Поисковая фраза слишком длинная (максимум 100 символов).', 'Страница: от #1 до #1000.', 'Некорректная дата; пример: /history 2026-12-01 слово', 'Совпадений нет. Архивируются новые обращения и ответы при включённой групповой памяти. Пример: /history 2026-12-01 слово', '📚 История группы: страница {page}, до трёх совпадений. Даты UTC. Поиск: /history слово, /history ГГГГ-ММ-ДД слово; следующая страница: /history #{next} с теми же условиями. Доступно участникам группы.', 'участник', 'Вопрос', 'Ответ'),
+        'en': ('Search phrase is too long (maximum 100 characters).', 'Page must be between #1 and #1000.', 'Invalid date; example: /history 2026-12-01 word', 'No matches. New questions and answers are archived when group memory is enabled. Example: /history 2026-12-01 word', '📚 Group history: page {page}, up to three results. Dates are UTC. Search: /history word or /history YYYY-MM-DD word; next page: /history #{next} with the same filters. Available to group members.', 'member', 'Question', 'Answer'),
+        'kk': ('Іздеу мәтіні тым ұзын (ең көбі 100 таңба).', 'Бет нөмірі #1 мен #1000 аралығында болуы керек.', 'Күн қате; мысал: /history 2026-12-01 сөз', 'Сәйкестік табылмады. Топ жады қосулы кезде жаңа сұраулар мен жауаптар сақталады. Мысал: /history 2026-12-01 сөз', '📚 Топ тарихы: {page}-бет, үш нәтижеге дейін. Күндер UTC бойынша. Іздеу: /history сөз немесе /history ЖЖЖЖ-АА-КК сөз; келесі бет: сол шарттармен /history #{next}. Топ мүшелеріне қолжетімді.', 'қатысушы', 'Сұрақ', 'Жауап'),
+    }
+    too_long, bad_page, bad_date, no_results, header, member, question, answer = labels.get(lang, labels['ru'])
     query = query.strip()
     if len(query) > 100:
-        await message.answer("Поисковая фраза слишком длинная (максимум 100 символов).")
+        await message.answer(too_long)
         return
     day = None
     page = 1
     first, _, rest = query.partition(" ")
     if first.startswith("#"):
         if not first[1:].isdigit() or not 1 <= int(first[1:]) <= 1000:
-            await message.answer("Страница: от #1 до #1000.")
+            await message.answer(bad_page)
             return
         page = int(first[1:])
         query = rest.strip()
@@ -353,16 +388,16 @@ async def _show_group_history(message: Message, session, query: str) -> None:
         try:
             day = datetime.strptime(first, "%Y-%m-%d").date()
         except ValueError:
-            await message.answer("Некорректная дата; пример: /history 2026-12-01 слово")
+            await message.answer(bad_date)
             return
         query = rest.strip()
     rows = await search(session, message.chat.id, query, day, offset=(page - 1) * 3)
     if not rows:
-        await message.answer("Совпадений нет. Архивируются новые обращения и ответы при включённой групповой памяти. Пример: /history 2026-12-01 слово", parse_mode=None)
+        await message.answer(no_results, parse_mode=None)
         return
-    await message.answer(f"📚 История группы: страница {page}, до трёх совпадений. Даты UTC. Поиск: /history слово, /history ГГГГ-ММ-ДД слово; следующая страница: /history #{page + 1} с теми же условиями. Доступно участникам группы.", parse_mode=None)
+    await message.answer(header.format(page=page, next=page + 1), parse_mode=None)
     for row in rows:
-        text = f"{row.created_at:%Y-%m-%d %H:%M} UTC · участник {row.user_id}\n\nВопрос: {row.question}\n\nОтвет: {row.answer}"
+        text = f"{row.created_at:%Y-%m-%d %H:%M} UTC · {member} {row.user_id}\n\n{question}: {row.question}\n\n{answer}: {row.answer}"
         for part in split_message(text):
             await message.answer(part, parse_mode=None)
 
@@ -499,7 +534,7 @@ async def group_settings_callback(callback: CallbackQuery, session=None, user: O
     await session.commit()
     await session.refresh(config)
     await callback.answer("Настройка сохранена")
-    await callback.message.edit_reply_markup(reply_markup=_settings_keyboard(config, user.telegram_id == settings.owner_id))
+    await callback.message.edit_reply_markup(reply_markup=_settings_keyboard(config, user.telegram_id == settings.owner_id, await interface_language(session, user.telegram_id)))
 
 
 async def _model_choices(session, settings: Settings):
@@ -722,9 +757,9 @@ async def group_autodelete_select(callback: CallbackQuery, session, user: User, 
 
 
 @router.callback_query(F.data == "g:history")
-async def group_history_button(callback: CallbackQuery, session) -> None:
+async def group_history_button(callback: CallbackQuery, session, user: User) -> None:
     await callback.answer()
-    await _show_group_history(callback.message, session, '')
+    await _show_group_history(callback.message, session, '', await interface_language(session, user.telegram_id))
 
 
 @router.callback_query()

@@ -22,6 +22,7 @@ from app.services import chat_service
 from app.states import ModelSearchStates
 from app.utils.text import split_message
 from app.services.message_cleanup import preserve_ai_response
+from app.services.interface_language import language as interface_language
 from app.services.display_currency import format_charge as format_display_charge
 from app.utils.request_progress import STREAM_PART_LIMIT, run_with_progress
 
@@ -149,15 +150,35 @@ async def cb_personal_memory(callback: CallbackQuery, session: "AsyncSession", u
         await personal_memory.set_enabled(session, user.telegram_id, callback.data == "c:memory:on")
         await session.commit()
     active = await personal_memory.enabled(session, user.telegram_id)
-    state = "включена" if active else "выключена"
+    lang = await interface_language(session, user.telegram_id)
+    if lang == 'en':
+        text = (f"🧠 Private chat memory: {'on' if active else 'off'}.\n\n"
+                "When memory is off, the model receives only the current text and the system instruction. "
+                "The conversation is still saved in history; when memory is turned back on, it may be sent to the model again. "
+                "Group settings are unaffected. Photos are processed without history.")
+    elif lang == 'kk':
+        text = (f"🧠 Жеке диалог жады: {'қосулы' if active else 'өшірулі'}.\n\n"
+                "Жады өшірулі кезде модельге тек ағымдағы мәтін мен жүйелік нұсқау жіберіледі. "
+                "Диалог тарихта сақтала береді; жады қайта қосылса, хабарламалар модельге қайта жіберілуі мүмкін. "
+                "Топ баптауларына әсер етпейді. Фотолар тарихсыз өңделеді.")
+    else:
+        state = "включена" if active else "выключена"
+        text = (f"🧠 Память личного диалога: {state}.\n\n"
+                "Когда память выключена, модель получает только текущий текст и системную инструкцию. "
+                "Переписка по-прежнему сохраняется в истории; при включении её сообщения снова могут передаваться модели. "
+                "На групповые настройки это не влияет. Фото обрабатываются без истории.")
+    markup = memory_kb(lang)
+    editor = getattr(callback.message, 'edit_text', None)
+    if callable(editor):
+        try:
+            await editor(text, reply_markup=markup, parse_mode=None)
+        except TelegramBadRequest as exc:
+            if 'not modified' not in str(exc).lower():
+                await callback.message.answer(text, reply_markup=markup, parse_mode=None)
+    else:
+        await callback.message.answer(text, reply_markup=markup, parse_mode=None)
     await callback.answer()
-    await callback.message.answer(
-        f"🧠 Память личного диалога: {state}.\n\n"
-        "Когда память выключена, модель получает только текущий текст и системную инструкцию. "
-        "Переписка по-прежнему сохраняется в истории; при включении её сообщения снова могут передаваться модели. "
-        "На групповые настройки это не влияет. Фото обрабатываются без истории.",
-        reply_markup=memory_kb(),
-    )
+
 
 
 @router.callback_query(F.data == "m:history")
@@ -250,6 +271,7 @@ async def handle_text_message(
         ),
         streaming=True,
         format_charge=lambda amount: format_display_charge(session, user.telegram_id, amount),
+        lang=await interface_language(session, user.telegram_id),
     )
     await _send_ai_answer(message, outcome, user, session)
 
@@ -639,6 +661,7 @@ async def cb_regen(
         ),
         streaming=True,
         format_charge=lambda amount: format_display_charge(session, user.telegram_id, amount),
+        lang=await interface_language(session, user.telegram_id),
     )
     if not outcome.ok:
         await callback.message.answer(outcome.user_error or "Ошибка.")

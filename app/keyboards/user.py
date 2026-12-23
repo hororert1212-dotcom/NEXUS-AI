@@ -105,11 +105,15 @@ def chat_kb(model_label: str = "AUTO", lang: str = 'ru') -> InlineKeyboardMarkup
     return b.as_markup()
 
 
-def memory_kb() -> InlineKeyboardMarkup:
+def memory_kb(lang: str = 'ru') -> InlineKeyboardMarkup:
+    labels = {
+        'ru': ('✅ Использовать память', '🚫 Не использовать память', '⬅️ Назад к чату'),
+        'en': ('✅ Use memory', '🚫 Do not use memory', '⬅️ Back to chat'),
+        'kk': ('✅ Жадыны пайдалану', '🚫 Жадыны пайдаланбау', '⬅️ Чатқа оралу'),
+    }
     b = InlineKeyboardBuilder()
-    b.button(text="✅ Использовать память", callback_data="c:memory:on")
-    b.button(text="🚫 Не использовать память", callback_data="c:memory:off")
-    b.button(text="⬅️ Назад к чату", callback_data="m:chat")
+    for label, data in zip(labels.get(lang, labels['ru']), ('c:memory:on', 'c:memory:off', 'm:chat')):
+        b.button(text=label, callback_data=data)
     b.adjust(1)
     return b.as_markup()
 
@@ -211,9 +215,10 @@ def support_menu_kb(lang: str = 'ru') -> InlineKeyboardMarkup:
 
 
 def ticket_list_kb(
-    items: list[tuple[int, str, str]], page: int, total_pages: int
+    items: list[tuple[int, str, str]], page: int, total_pages: int, lang: str = 'ru'
 ) -> InlineKeyboardMarkup:
     """items: (number, label, status)."""
+    from app.services.support_language import text
     b = InlineKeyboardBuilder()
     for number, label, status in items:
         b.button(text=f"№{number} · {label}", callback_data=f"t:view:{number}")
@@ -224,23 +229,24 @@ def ticket_list_kb(
         nav.append(("➡️", f"t:list:{page + 1}"))
     for text, data in nav:
         b.button(text=text, callback_data=data)
-    b.button(text="➕ Новое", callback_data="t:create")
-    b.button(text="⬅️ Назад", callback_data="m:support")
+    b.button(text=text(lang, 'new'), callback_data="t:create")
+    b.button(text=text(lang, 'back'), callback_data="m:support")
     b.adjust(1, 1, 2, 1, 1)
     return b.as_markup()
 
 
-def ticket_view_kb(number: int, status: str, reopen: bool, can_rate: bool) -> InlineKeyboardMarkup:
+def ticket_view_kb(number: int, status: str, reopen: bool, can_rate: bool, lang: str = 'ru') -> InlineKeyboardMarkup:
+    from app.services.support_language import text
     b = InlineKeyboardBuilder()
     if status not in {"closed", "rejected"}:
-        b.button(text="✉️ Ответить", callback_data=f"t:reply:{number}")
-        b.button(text="✅ Закрыть", callback_data=f"t:close:{number}")
+        b.button(text=text(lang, 'reply'), callback_data=f"t:reply:{number}")
+        b.button(text=text(lang, 'close'), callback_data=f"t:close:{number}")
     if reopen:
-        b.button(text="🔄 Открыть заново", callback_data=f"t:reopen:{number}")
+        b.button(text=text(lang, 'reopen'), callback_data=f"t:reopen:{number}")
     if can_rate:
         for i in range(1, 6):
             b.button(text="⭐" * 1, callback_data=f"t:rate:{number}:{i}")
-    b.button(text="⬅️ К обращениям", callback_data="t:list:0")
+    b.button(text=text(lang, 'to_list'), callback_data="t:list:0")
     b.adjust(2, 1, 5, 1) if can_rate else b.adjust(2, 1, 1)
     return b.as_markup()
 

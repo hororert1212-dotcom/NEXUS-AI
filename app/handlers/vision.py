@@ -19,6 +19,7 @@ from app.states import PhotoAskStates
 from app.utils.files import FileTooLarge, image_to_base64
 from app.utils.text import split_message
 from app.services.message_cleanup import preserve_ai_response
+from app.services.interface_language import language as interface_language
 from app.services.display_currency import format_charge
 from app.utils.request_progress import run_with_progress
 
@@ -102,6 +103,7 @@ async def _run_vision(
             prompt=prompt, on_reserved=on_reserved,
         ),
         format_charge=lambda amount: format_charge(session, user.telegram_id, amount),
+        lang=await interface_language(session, user.telegram_id),
     )
     if not outcome.ok:
         await target.answer(outcome.user_error or "Ошибка анализа.")

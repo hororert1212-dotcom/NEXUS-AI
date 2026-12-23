@@ -186,3 +186,14 @@ async def test_final_progress_uses_charge_formatter_and_preserves_result():
     formatter.assert_awaited_once_with(Decimal('3000'))
     assert 'Списано: ≈ −1.49 ₽ (−3000 NC)' in status.edit_text.await_args.args[0]
     assert outcome.credits_spent == Decimal('3000')
+
+
+@pytest.mark.parametrize('lang, expected', [('en', 'Charged:'), ('kk', 'Есептен шығарылды:'), ('unknown', 'Списано:')])
+async def test_progress_is_translated_without_changing_result(lang, expected):
+    status = SimpleNamespace(edit_text=AsyncMock())
+    target = SimpleNamespace(answer=AsyncMock(return_value=status))
+    async def operation(notify):
+        return ChatOutcome(ok=True, text='model answer', credits_spent=Decimal('3'))
+    outcome = await request_progress.run_with_progress(target, operation, lang=lang)
+    assert outcome.text == 'model answer' and outcome.credits_spent == Decimal('3')
+    assert expected in status.edit_text.await_args.args[0]

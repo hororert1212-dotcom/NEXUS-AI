@@ -25,7 +25,7 @@ STREAM_PART_LIMIT = 1500  # оставляем запас для эмодзи и
 async def run_with_progress(
     target: "Message",
     operation: Callable[..., Awaitable["ChatOutcome"]],
-    *, streaming: bool = False, format_charge=None,
+    *, streaming: bool = False, format_charge=None, lang: str = "ru",
 ) -> "ChatOutcome":
     """Время обновляется периодически; резерв не является фактическим расходом."""
     started = time.monotonic()
@@ -55,23 +55,31 @@ async def run_with_progress(
     def elapsed() -> int:
         return int(time.monotonic() - started)
 
+    phrases = {
+        'ru': ('✍️ Модель формирует ответ', '🧠 Ожидание ответа модели', '⚙️ Подготовка запроса', 'Время', 'сек.', 'Модель', 'Резерв', 'не итоговая стоимость', 'Расчёт резерва…', 'Сейчас примерно', 'вход', 'выход', 'токенов', 'Это оценка, итоговый расход станет известен после ответа.', 'Продолжение появится после завершения ответа.', '⚠️ Запрос прерван. Время: {time} сек. Проверьте баланс и историю операций.', 'ℹ️ Расход рассчитан приблизительно.', '✅ Запрос завершён', 'Списано', '⚠️ Запрос не выполнен', 'Подробности — в следующем сообщении.'),
+        'en': ('✍️ The model is generating a response', '🧠 Waiting for the model', '⚙️ Preparing the request', 'Time', 'sec.', 'Model', 'Reserved', 'not the final charge', 'Calculating reserve…', 'Current estimate', 'input', 'output', 'tokens', 'This is an estimate; the final charge is known after the response.', 'The rest will appear when the response is complete.', '⚠️ Request interrupted. Time: {time} sec. Check your balance and transaction history.', 'ℹ️ The charge is an estimate.', '✅ Request completed', 'Charged', '⚠️ Request failed', 'Details are in the next message.'),
+        'kk': ('✍️ Модель жауап жазып жатыр', '🧠 Модель жауабын күту', '⚙️ Сұрау дайындалуда', 'Уақыт', 'сек.', 'Модель', 'Резерв', 'соңғы шығын емес', 'Резерв есептелуде…', 'Ағымдағы бағалау', 'кіріс', 'шығыс', 'токен', 'Бұл — бағалау; соңғы шығын жауаптан кейін белгілі болады.', 'Жалғасы жауап аяқталғаннан кейін көрсетіледі.', '⚠️ Сұрау үзілді. Уақыт: {time} сек. Баланс пен операциялар тарихын тексеріңіз.', 'ℹ️ Шығын шамамен есептелді.', '✅ Сұрау аяқталды', 'Есептен шығарылды', '⚠️ Сұрау орындалмады', 'Толығырақ келесі хабарламада.'),
+    }
+    phrases = phrases.get(lang, phrases['ru'])
+    generating, waiting, preparing, time_label, seconds, model_label, reserve_label, not_final, computing, estimate_label, incoming, outgoing, token_label, estimate_note, continued, interrupted, approximate, completed, charged, failed, details = phrases
+
     def current_text() -> str:
-        stage = "✍️ Модель формирует ответ" if preview else ("🧠 Ожидание ответа модели" if model_name else "⚙️ Подготовка запроса")
-        lines = [stage, f"Время: {elapsed()} сек."]
+        stage = generating if preview else (waiting if model_name else preparing)
+        lines = [stage, f"{time_label}: {elapsed()} {seconds}"]
         if model_name is not None:
-            lines.append(f"Модель: {model_name}")
+            lines.append(f"{model_label}: {model_name}")
         if reserved is not None:
-            lines.append(f"Резерв: {reserved:g} NC (не итоговая стоимость)")
+            lines.append(f"{reserve_label}: {reserved:g} NC ({not_final})")
         else:
-            lines.append("Расчёт резерва…")
+            lines.append(computing)
         if current_estimate is not None:
             tokens_in, tokens_out, cost = current_estimate
-            lines.append(f"Сейчас примерно: {cost:g} NC (вход ~{tokens_in}, выход ~{tokens_out} токенов)")
-        lines.append("Это оценка, итоговый расход станет известен после ответа.")
+            lines.append(f"{estimate_label}: {cost:g} NC ({incoming} ~{tokens_in}, {outgoing} ~{tokens_out} {token_label})")
+        lines.append(estimate_note)
         if preview:
             lines.append("\n" + preview)
             if preview_clipped:
-                lines.append("\nПродолжение появится после завершения ответа.")
+                lines.append("\n" + continued)
         return "\n".join(lines)
 
     async def safe_edit(text: str) -> bool:
@@ -112,7 +120,7 @@ async def run_with_progress(
             updater.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await updater
-        await safe_edit(f"⚠️ Запрос прерван. Время: {elapsed()} сек. Проверьте баланс и историю операций.")
+        await safe_edit(interrupted.format(time=elapsed()))
         raise
     if updater is not None:
         updater.cancel()
@@ -124,14 +132,14 @@ async def run_with_progress(
             if parts:
                 outcome.first_part_delivered = await safe_edit(parts[0])
         if not outcome.first_part_delivered:
-            suffix = "\nℹ️ Расход рассчитан приблизительно." if outcome.warnings else ""
+            suffix = "\n" + approximate if outcome.warnings else ""
             cost = f"{outcome.credits_spent:g} NC"
             if format_charge is not None:
                 try:
                     cost = await format_charge(outcome.credits_spent)
                 except Exception:
                     logger.warning("Не удалось отобразить эквивалент списания")
-            await safe_edit(f"✅ Запрос завершён\nВремя: {elapsed()} сек.\nСписано: {cost}{suffix}")
+            await safe_edit(f"{completed}\n{time_label}: {elapsed()} {seconds}\n{charged}: {cost}{suffix}")
     else:
-        await safe_edit(f"⚠️ Запрос не выполнен\nВремя: {elapsed()} сек.\nПодробности — в следующем сообщении.")
+        await safe_edit(f"{failed}\n{time_label}: {elapsed()} {seconds}\n{details}")
     return outcome
