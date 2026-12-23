@@ -330,6 +330,16 @@ class CreditTransaction(Base):
     )
 
 
+class WelcomeBonusGrant(Base):
+    """Отметка об однократном приветственном начислении."""
+
+    __tablename__ = "welcome_bonus_grants"
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.telegram_id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 # ---------------------------------------------------------------------------
 # Диалоги с ИИ
 # ---------------------------------------------------------------------------

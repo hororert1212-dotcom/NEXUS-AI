@@ -34,22 +34,43 @@ function Update-Repository {
         Write-Host "⚠ Автообновление пропущено: откройте Git-копию ветки $branch."
         return
     }
+    Write-Host '🔄 Проверяю обновления...'
+    & git fetch --quiet origin $branch
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host '⚠ Не удалось проверить обновления. Запускается установленная версия.'
+        return
+    }
+    $local = (& git rev-parse HEAD)
+    $remote = (& git rev-parse FETCH_HEAD)
+    if ($local -eq $remote) {
+        Write-Host '✅ Установлена актуальная версия.'
+        return
+    }
+    & git merge-base --is-ancestor HEAD FETCH_HEAD
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host '⚠ Ветки разошлись или локальная версия новее. Запускается установленная версия.'
+        return
+    }
+    $count = (& git rev-list --count HEAD..FETCH_HEAD)
     $changes = @(& git status --porcelain --untracked-files=normal)
     if ($LASTEXITCODE -ne 0) {
         Write-Host '⚠ Не удалось проверить состояние Git. Обновление пропущено.'
         return
     }
     if ($changes.Count -gt 0) {
-        Write-Host '⚠ Найдены локальные изменения. Обновление пропущено, файлы не изменены.'
+        Write-Host '⚠ Есть обновление, но найдены локальные изменения. Файлы не изменены; запускается текущая версия.'
         return
+    }
+    Write-Host "📦 Доступно обновление (новых коммитов: $count)."
+    $updateChoice = Read-Host 'Обновить? [Д/н] (Н — запустить текущую версию)'
+    if ($updateChoice.Trim().ToLowerInvariant() -in @('н', 'нет', 'n', 'no')) {
+        Write-Host 'ℹ Запускается установленная версия без обновления.'
+        return
+    }
+    if ($updateChoice.Trim().ToLowerInvariant() -notin @('', 'д', 'да', 'y', 'yes')) {
+        throw 'Неизвестный ответ. Запуск отменён; введите Д или Н.'
     }
 
-    Write-Host '🔄 Проверяю обновления...'
-    & git fetch --quiet origin $branch
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host '⚠ Обновление не загружено. Будет запущена установленная версия.'
-        return
-    }
     # Только быстрое перемещение вперёд; без сброса, stash или слияний с конфликтами.
     & git merge --ff-only --no-overwrite-ignore FETCH_HEAD
     if ($LASTEXITCODE -ne 0) {
@@ -72,14 +93,7 @@ try {
     & $python (Join-Path $root 'scripts\windows_backup.py')
     if ($LASTEXITCODE -ne 0) { throw 'Резервное копирование не завершено; запуск остановлен.' }
 
-    $updateChoice = Read-Host 'Проверить обновления перед запуском? [Д/н]'
-    if ($updateChoice.Trim().ToLowerInvariant() -in @('', 'д', 'да', 'y', 'yes')) {
-        Update-Repository
-    } elseif ($updateChoice.Trim().ToLowerInvariant() -in @('н', 'нет', 'n', 'no')) {
-        Write-Host 'ℹ Запуск установленной версии без обновления проекта.'
-    } else {
-        throw 'Неизвестный ответ. Запуск отменён; введите Д или Н.'
-    }
+    Update-Repository
 
     if (-not (Test-Path -LiteralPath $requirements)) {
         throw 'Не найден requirements.txt. Проверьте папку проекта.'

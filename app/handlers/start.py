@@ -117,9 +117,19 @@ async def show_menu(
     settings: Settings,
     *,
     edit: bool = True,
+    welcome_bonus: bool = False,
 ) -> None:
     """Отправляет/редактирует главное меню."""
     text = await menu_text(session, user, settings)
+    if welcome_bonus:
+        from app.services.interface_language import language
+        lang = await language(session, user.telegram_id)
+        bonus_text = {
+            'ru': '🎁 Приветственный бонус: 3000 NC (эквивалент 1 ⭐). Это внутренние кредиты, не перевод Telegram Stars.',
+            'en': '🎁 Welcome bonus: 3000 NC (equivalent to 1 ⭐). These are internal credits, not a Telegram Stars transfer.',
+            'kk': '🎁 Қош келдіңіз бонусы: 3000 NC (1 ⭐ баламасы). Бұл Telegram Stars аударымы емес, ішкі кредиттер.',
+        }
+        text += "\n\n" + bonus_text[lang]
     trial_ok = await _trial_available(session, user, settings)
     from app.services.interface_language import language
     markup = main_menu(user, settings, trial_available=trial_ok, lang=await language(session, user.telegram_id))
@@ -155,11 +165,12 @@ async def cmd_start(
     session: "AsyncSession",
     user: User,
     settings: Settings,
+    user_created: bool = False,
 ) -> None:
     if message.chat.type == "private":
         from app.services.group_accounts import link_private_account
         await link_private_account(session, user.telegram_id)
-    await show_menu(message, session, user, settings, edit=False)
+    await show_menu(message, session, user, settings, edit=False, welcome_bonus=user_created)
 
 
 @router.message(Command("help"))

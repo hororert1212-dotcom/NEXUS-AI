@@ -30,6 +30,10 @@ async def on_startup(bot: Bot, settings: Settings, dispatcher: Dispatcher) -> No
     async with create_session() as session:
         await seed_database(session, settings)
 
+    from app.services.welcome_bonus import grant_existing
+    granted = await grant_existing(create_session)
+    logger.info("Приветственный бонус начислен пользователям: %s", granted)
+
     # Таймер действует только для новых исходящих сообщений.
     from app.services.message_cleanup import manager as cleanup_manager
     await cleanup_manager.start(bot)

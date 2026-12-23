@@ -39,6 +39,9 @@ class AuthMiddleware(BaseMiddleware):
         session = create_session()
         try:
             user, created = await users_repo.get_or_create_user(session, tg_user)
+            if created:
+                from app.services.welcome_bonus import grant
+                await grant(session, user.telegram_id)
 
             # Владелец по OWNER_ID всегда получает роль owner
             if settings.owner_id and tg_user.id == settings.owner_id:
