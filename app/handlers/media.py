@@ -1,6 +1,6 @@
 """Разделы генераций (фото, видео, музыка, звуки, 3D, голос).
 
-Пока медиаинтеграции не подключены, разделы сообщают о статусе «в разработке».
+Генерация изображений подключена как бета; остальные разделы показывают честный статус.
 Голосовые могут обрабатываться локальным STT при настройке владельцем.
 """
 
@@ -9,6 +9,8 @@ from __future__ import annotations
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery
+from aiogram.fsm.context import FSMContext
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from app.keyboards.user import planned_feature_kb, voice_feature_kb
 
@@ -59,7 +61,7 @@ def _make_handler(key: str):
                'm:s3d': '🧊 3D генерациясы', 'm:voice': '🎙 Дауыс: дыбыстау және тану'},
     }
 
-    async def handler(callback: CallbackQuery, session, user, settings=None) -> None:
+    async def handler(callback: CallbackQuery, session, user, settings=None, state: FSMContext = None) -> None:
         from app.services.interface_language import language
         lang = await language(session, user.telegram_id)
         if lang == 'ru':
@@ -84,13 +86,38 @@ def _make_handler(key: str):
                     'en': '🎙 <b>Speech recognition</b>\n\nLocal transcription can be configured on the owner’s computer using whisper.cpp and FFmpeg, but it is not configured now. Speech generation is not connected yet. No NC are charged.',
                     'kk': '🎙 <b>Сөйлеуді тану</b>\n\nЖергілікті тануды иесінің компьютерінде whisper.cpp және FFmpeg арқылы баптауға болады, бірақ қазір бапталмаған. Дыбыстау әлі қосылмаған. NC алынбайды.',
                 }[lang]
+        markup = voice_feature_kb(lang) if key == 'm:voice' else planned_feature_kb(lang)
         if key == 'm:gen_photo':
             from app.core.permissions import is_owner
-            if settings is not None and is_owner(user, settings):
-                text += ('\n\n🧪 Бета только для владельца в личном чате: '
-                         '<code>/image описание изображения</code>. Один запрос платный, перед отправкой нужно подтверждение. '
-                         'Список заданий: /image_jobs. Работа с Polza ещё не проверена на реальном запросе.')
-        markup = voice_feature_kb(lang) if key == 'm:voice' else planned_feature_kb(lang)
+            from app.handlers.image_generation import ImageInputStates
+            if state is not None and await state.get_state() == ImageInputStates.prompt.state:
+                await state.clear()
+            owner_private = settings is not None and callback.message.chat.type == 'private' and is_owner(user, settings)
+            if owner_private:
+                text = {
+                    'ru': '🎨 <b>Изображения · бета</b>\n\nСоздайте изображение через Polza: выберите модель, проверьте резерв и подтвердите один платный запрос. Готовое изображение придёт в чат. Результаты и резервы доступны в заданиях.\n\nНеоднозначные расходы требуют сверки; повторная генерация автоматически не запускается.',
+                    'en': '🎨 <b>Images · beta</b>\n\nCreate an image with Polza: choose a model, review the reserve, and confirm one paid request. Check results and reserves in jobs. Uncertain charges require review; generation is never retried automatically.',
+                    'kk': '🎨 <b>Суреттер · бета</b>\n\nPolza арқылы сурет жасаңыз: модельді таңдап, резервті тексеріп, бір ақылы сұрауды растаңыз. Нәтижелер мен резервтер тапсырмаларда. Белгісіз шығындар тексеріледі; автоматты қайталау жоқ.',
+                }[lang]
+                b = InlineKeyboardBuilder()
+                labels = {'ru': ('➕ Создать изображение', '📋 Задания изображений', '⬅️ Генерации'),
+                          'en': ('➕ Create image', '📋 Image jobs', '⬅️ Generation'),
+                          'kk': ('➕ Сурет жасау', '📋 Сурет тапсырмалары', '⬅️ Жасау')}[lang]
+                for button_title, action in zip(labels, ('ig:new', 'ig:jobs', 'm:generate')):
+                    b.button(text=button_title, callback_data=action)
+                b.adjust(1)
+                markup = b.as_markup()
+            else:
+                text = {'ru': '🎨 <b>Изображения</b>\n\nГенерация пока доступна только владельцу в личном чате (бета).',
+                        'en': '🎨 <b>Images</b>\n\nImage generation is currently an owner-only private beta.',
+                        'kk': '🎨 <b>Суреттер</b>\n\nСурет жасау әзірге тек иесіне жеке чатта қолжетімді (бета).'}[lang]
+                b = InlineKeyboardBuilder()
+                b.button(text={'ru': '⬅️ Генерации', 'en': '⬅️ Generation', 'kk': '⬅️ Жасау'}[lang], callback_data='m:generate')
+                markup = b.as_markup()
+        elif key != 'm:voice':
+            b = InlineKeyboardBuilder()
+            b.button(text={'ru': '⬅️ Генерации', 'en': '⬅️ Generation', 'kk': '⬅️ Жасау'}[lang], callback_data='m:generate')
+            markup = b.as_markup()
         try:
             await callback.message.edit_text(text, reply_markup=markup, parse_mode='HTML')
         except TelegramBadRequest as exc:

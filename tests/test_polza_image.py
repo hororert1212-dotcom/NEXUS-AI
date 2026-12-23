@@ -29,6 +29,8 @@ def test_catalog_rejects_ambiguous_prices():
 
 def test_output_links_only_polza_https_and_usage_required():
     assert image.output_url({'data': [{'url': 'https://storage.polza.ai/img.png'}]})
+    assert image.output_url({'data': {'url': 'https://s3.polza.ai/result.png'}}) == 'https://s3.polza.ai/result.png'
+    assert image.output_url({'data': {'url': 'https://evil.invalid/x'}}) is None
     for url in ('http://storage.polza.ai/img', 'https://storage.polza.ai.evil.invalid/x',
                 'https://evil.invalid/x', 'https://user@storage.polza.ai/x', 'https://127.0.0.1/x'):
         assert image.output_url({'data': [{'url': url}]}) is None

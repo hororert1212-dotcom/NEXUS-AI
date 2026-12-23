@@ -225,7 +225,7 @@ async def test_planned_generation_is_honestly_labelled_and_reuses_menu(session, 
     await set_value(session, f'interface_language:{user.telegram_id}', 'en')
     cb = callback('m:gen_photo')
     await _make_handler('m:gen_photo')(cb, session, user)
-    assert 'not implemented yet' in cb.message.edit_text.await_args.args[0]
+    assert 'owner-only private beta' in cb.message.edit_text.await_args.args[0]
     cb.message.answer.assert_not_awaited()
     await set_value(session, f'interface_language:{user.telegram_id}', 'kk')
     await _make_handler('m:video')(cb, session, user)

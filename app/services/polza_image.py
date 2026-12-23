@@ -252,9 +252,11 @@ async def fetch_image_catalog(session, settings):
 
 def output_url(body):
     data = body.get('data') if isinstance(body, dict) else None
-    if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+    if isinstance(data, list):
+        data = data[0] if data else None
+    if not isinstance(data, dict):
         return None
-    url = data[0].get('url')
+    url = data.get('url')
     if not isinstance(url, str) or len(url) > 2048:
         return None
     try:

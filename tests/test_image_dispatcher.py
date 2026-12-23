@@ -61,9 +61,21 @@ def test_image_buttons_dispatch_through_real_router(tmp_path):
             await bot.session.close()
             bot.session = TelegramStub()
             author = User(id=settings.owner_id, is_bot=False, first_name='Owner')
-            msg = Message(message_id=100, date=datetime.now(timezone.utc), chat=Chat(id=author.id, type='private'), from_user=author, text='/image кот')
+            msg = Message(message_id=100, date=datetime.now(timezone.utc), chat=Chat(id=author.id, type='private'), from_user=author, text='/start')
             await dp.feed_update(bot, Update(update_id=1, message=msg), settings=settings)
+            async def press(update_id, data):
+                previous = bot.session.messages[-1]
+                query = CallbackQuery(id='menu-' + str(update_id), from_user=author, chat_instance='private', message=previous, data=data)
+                await dp.feed_update(bot, Update(update_id=update_id, callback_query=query), settings=settings)
+            await press(10, 'm:generate')
+            await press(11, 'm:gen_photo')
+            assert any(b.callback_data == 'ig:new' for row in bot.session.messages[-1].reply_markup.inline_keyboard for b in row)
+            await press(12, 'ig:new')
+            assert 'Отправьте описание' in bot.session.messages[-1].text
+            msg = Message(message_id=101, date=datetime.now(timezone.utc), chat=Chat(id=author.id, type='private'), from_user=author, text='кот')
+            await dp.feed_update(bot, Update(update_id=13, message=msg), settings=settings)
             first = bot.session.messages[-1]
+            assert 'Выберите модель' in first.text
             async with create_session() as session:
                 owner = await session.get(DBUser, author.id)
                 owner.credits = Decimal('10000')

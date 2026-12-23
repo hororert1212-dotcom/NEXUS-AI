@@ -415,4 +415,34 @@ async def test_jobs_menu_one_message_with_job_buttons(session, user_factory, set
     message.answer.assert_awaited_once()
     assert '4' * 32 in message.answer.await_args.args[0] and '5' * 32 in message.answer.await_args.args[0]
     buttons = [b.callback_data for row in message.answer.await_args.kwargs['reply_markup'].inline_keyboard for b in row]
-    assert set(buttons) == {'ig:status:' + '4'*32, 'ig:status:' + '5'*32}
+    assert set(buttons) == {'ig:status:' + '4'*32, 'ig:status:' + '5'*32, 'm:gen_photo'}
+
+
+async def test_image_prompt_menu_does_not_send_paid_request(session, user_factory, settings, monkeypatch):
+    import time
+    user = await user_factory(user_id=settings.owner_id)
+    monkeypatch.setattr(ui, '_owner_private', lambda *_: True)
+    state = SimpleNamespace(get_data=AsyncMock(return_value={'image_chat_id': user.telegram_id, 'image_menu_id': 99, 'image_expires': time.monotonic() + 10}), clear=AsyncMock())
+    bot = SimpleNamespace(edit_message_text=AsyncMock())
+    message = SimpleNamespace(text='яркий кот', chat=SimpleNamespace(id=user.telegram_id), bot=bot, answer=AsyncMock())
+    start = AsyncMock()
+    monkeypatch.setattr(ui.polza_image, 'start', start)
+    await ui.image_prompt(message, state, session, user, settings)
+    state.clear.assert_awaited_once()
+    bot.edit_message_text.assert_awaited_once()
+    assert bot.edit_message_text.await_args.kwargs['message_id'] == 99
+    assert 'Выберите модель' in bot.edit_message_text.await_args.kwargs['text']
+    start.assert_not_awaited()
+    assert ui._pending[user.telegram_id][2] == 'яркий кот'
+
+
+async def test_expired_prompt_does_not_create_choice(session, user_factory, settings, monkeypatch):
+    import time
+    user = await user_factory(user_id=settings.owner_id)
+    monkeypatch.setattr(ui, '_owner_private', lambda *_: True)
+    ui._pending.pop(user.telegram_id, None)
+    state = SimpleNamespace(get_data=AsyncMock(return_value={'image_chat_id': user.telegram_id, 'image_expires': time.monotonic() - 1}), clear=AsyncMock())
+    message = SimpleNamespace(text='кот', chat=SimpleNamespace(id=user.telegram_id), answer=AsyncMock())
+    await ui.image_prompt(message, state, session, user, settings)
+    assert user.telegram_id not in ui._pending
+    assert 'истекло' in message.answer.await_args.args[0]

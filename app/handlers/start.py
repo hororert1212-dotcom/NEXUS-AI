@@ -166,7 +166,9 @@ async def cmd_start(
     user: User,
     settings: Settings,
     user_created: bool = False,
+    state=None,
 ) -> None:
+    await _clear_image_input(state)
     if message.chat.type == "private":
         from app.services.group_accounts import link_private_account
         await link_private_account(session, user.telegram_id)
@@ -178,13 +180,22 @@ async def cmd_help(message: Message) -> None:
     await message.answer(HELP_TEXT, parse_mode="HTML")
 
 
+async def _clear_image_input(state):
+    if state is not None:
+        from app.handlers.image_generation import ImageInputStates
+        if await state.get_state() == ImageInputStates.prompt.state:
+            await state.clear()
+
+
 @router.callback_query(F.data == "m:menu")
 async def cb_menu(
     callback: CallbackQuery,
     session: "AsyncSession",
     user: User,
     settings: Settings,
+    state=None,
 ) -> None:
+    await _clear_image_input(state)
     await show_menu(callback, session, user, settings)
 
 
@@ -230,29 +241,30 @@ async def cb_limits(
 
 
 @router.callback_query(F.data.in_({"m:generate", "m:account", "m:photo", "m:docs"}))
-async def cb_section(callback: CallbackQuery, session: "AsyncSession", user: User) -> None:
+async def cb_section(callback: CallbackQuery, session: "AsyncSession", user: User, state=None) -> None:
     """Компактные разделы и инструкции для отправки файлов."""
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     from app.services.interface_language import language
 
+    await _clear_image_input(state)
     lang = await language(session, user.telegram_id)
     sections = {
         'ru': {
-            'm:generate': ('🎨 <b>Генерации</b>\n\nИнтеграции пока в разработке.', ['🎨 Изображения', '🎬 Видео', '🎵 Музыка', '🔊 Звуки', '🧊 3D', '🎙 Голос']),
+            'm:generate': ('🎨 <b>Генерации</b>\n\nИзображения — бета для владельца в личном чате. Видео, музыка, звуки и 3D пока не подключены; голос — диагностика.', ['🎨 Изображения', '🎬 Видео', '🎵 Музыка', '🔊 Звуки', '🧊 3D', '🎙 Голос']),
             'm:account': ('👤 <b>Профиль и подписка</b>', ['👤 Профиль', '🪙 Купить NC', '💎 Подписки и промокод', '⚡ Лимиты']),
             'm:photo': ('📷 <b>Анализ фото</b>\n\nОтправьте фотографию с вопросом или без него. Нужна доступная модель с поддержкой изображений. Анализ фото через Polza пока не подключён.', []),
             'm:docs': ('📄 <b>Документы</b>\n\nОтправьте файл в этот чат: PDF, DOCX, TXT, CSV, XLSX, JSON или исходный код.', []),
             'back': '🏠 Главное меню',
         },
         'en': {
-            'm:generate': ('🎨 <b>Generation</b>\n\nIntegrations are under development.', ['🎨 Images', '🎬 Video', '🎵 Music', '🔊 Sounds', '🧊 3D', '🎙 Voice']),
+            'm:generate': ('🎨 <b>Generation</b>\n\nImages are an owner-only private beta. Video, music, sounds and 3D are not connected; voice offers diagnostics.', ['🎨 Images', '🎬 Video', '🎵 Music', '🔊 Sounds', '🧊 3D', '🎙 Voice']),
             'm:account': ('👤 <b>Profile and subscription</b>', ['👤 Profile', '🪙 Buy NC', '💎 Subscriptions and promo code', '⚡ Limits']),
             'm:photo': ('📷 <b>Photo analysis</b>\n\nSend a photo with or without a question. An available image-capable model is required. Photo analysis through Polza is not yet connected.', []),
             'm:docs': ('📄 <b>Documents</b>\n\nSend a file here: PDF, DOCX, TXT, CSV, XLSX, JSON, or source code.', []),
             'back': '🏠 Main menu',
         },
         'kk': {
-            'm:generate': ('🎨 <b>Жасау</b>\n\nИнтеграциялар әзірленуде.', ['🎨 Суреттер', '🎬 Бейне', '🎵 Музыка', '🔊 Дыбыстар', '🧊 3D', '🎙 Дауыс']),
+            'm:generate': ('🎨 <b>Жасау</b>\n\nСуреттер — иесіне жеке чатта бета. Бейне, музыка, дыбыс және 3D әлі қосылмаған; дауыс диагностикасы бар.', ['🎨 Суреттер', '🎬 Бейне', '🎵 Музыка', '🔊 Дыбыстар', '🧊 3D', '🎙 Дауыс']),
             'm:account': ('👤 <b>Профиль және жазылым</b>', ['👤 Профиль', '🪙 NC сатып алу', '💎 Жазылымдар және промокод', '⚡ Лимиттер']),
             'm:photo': ('📷 <b>Фото талдау</b>\n\nФотосуретті сұрақпен немесе сұрақсыз жіберіңіз. Суреттерді қолдайтын қолжетімді модель қажет. Polza арқылы фото талдау әлі қосылмаған.', []),
             'm:docs': ('📄 <b>Құжаттар</b>\n\nОсы чатқа PDF, DOCX, TXT, CSV, XLSX, JSON файлын немесе бастапқы кодты жіберіңіз.', []),

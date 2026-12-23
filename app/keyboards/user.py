@@ -294,6 +294,7 @@ def voice_feature_kb(lang: str = 'ru') -> InlineKeyboardMarkup:
     check = {'ru': '🔎 Проверить модели в меню', 'en': '🔎 Check models in menu', 'kk': '🔎 Мәзірдегі модельдерді тексеру'}.get(lang, '🔎 Проверить модели в меню')
     home = {'ru': '🏠 Главное меню', 'en': '🏠 Main menu', 'kk': '🏠 Басты мәзір'}.get(lang, '🏠 Главное меню')
     b.button(text=check, callback_data='voice:check')
+    b.button(text={'ru': '⬅️ Генерации', 'en': '⬅️ Generation', 'kk': '⬅️ Жасау'}.get(lang, '⬅️ Генерации'), callback_data='m:generate')
     b.button(text=home, callback_data='m:menu')
     b.adjust(1)
     return b.as_markup()

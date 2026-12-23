@@ -13,6 +13,8 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import BufferedInputFile
 import httpx
 from aiogram.filters import Command
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy import select
@@ -32,6 +34,10 @@ _reconcile_pending: dict[int, tuple[str, float, str]] = {}
 CATALOG_PAGE = 7
 POLL_INTERVAL = 5
 POLL_ATTEMPTS = 60
+
+
+class ImageInputStates(StatesGroup):
+    prompt = State()
 
 
 def _owner_private(obj, user, settings):
@@ -97,8 +103,53 @@ async def image_reconcile_confirm(callback: CallbackQuery, session, user, settin
         await callback.message.answer('Возврат не выполнен: состояние задания изменилось или резерв уже возвращён.')
 
 
+@router.callback_query(F.data == 'ig:new')
+async def image_new(callback: CallbackQuery, state: FSMContext, user, settings):
+    if not _owner_private(callback, user, settings):
+        await callback.answer('Генерация доступна только владельцу в личном чате.', show_alert=True)
+        return
+    b = InlineKeyboardBuilder()
+    b.button(text='⬅️ К изображениям', callback_data='m:gen_photo')
+    try:
+        await callback.message.edit_text(
+            '🎨 <b>Новое изображение</b>\n\nОтправьте описание одним сообщением (до 1000 символов). '
+            'Затем выберите модель и подтвердите стоимость; до подтверждения платный запрос не отправляется. '
+            'Ожидание описания — 10 минут. /cancel — отмена.', reply_markup=b.as_markup(), parse_mode='HTML')
+    except TelegramBadRequest:
+        await callback.answer('Не удалось открыть ввод. Попробуйте снова.', show_alert=True)
+        return
+    await state.set_state(ImageInputStates.prompt)
+    await state.update_data(image_chat_id=callback.message.chat.id, image_menu_id=callback.message.message_id,
+                            image_expires=time.monotonic() + 600)
+    await callback.answer()
+
+
+@router.message(ImageInputStates.prompt, F.text, ~F.text.startswith('/'))
+async def image_prompt(message: Message, state: FSMContext, session, user, settings):
+    if not _owner_private(message, user, settings):
+        await state.clear()
+        return
+    data = await state.get_data()
+    prompt = (message.text or '').strip()
+    if data.get('image_expires', 0) < time.monotonic() or data.get('image_chat_id') != message.chat.id:
+        await state.clear()
+        await message.answer('Время ввода истекло. Откройте «Генерации → Изображения» заново.')
+        return
+    if not 1 <= len(prompt) <= 1000:
+        await message.answer('Описание должно содержать от 1 до 1000 символов. Попробуйте ещё раз или /cancel.')
+        return
+    await state.clear()
+    class MenuTarget:
+        async def answer(self, text, **kwargs):
+            try:
+                return await message.bot.edit_message_text(chat_id=data['image_chat_id'], message_id=data['image_menu_id'], text=text, **kwargs)
+            except TelegramBadRequest:
+                return await message.answer(text, **kwargs)
+    await _choose_image_model(MenuTarget(), session, user, prompt)
+
+
 @router.message(Command('image'))
-async def image_command(message: Message, session, user, settings):
+async def image_command(message: Message, session, user, settings, state: FSMContext = None):
     if not _owner_private(message, user, settings):
         await message.answer('Бета-генерация доступна только владельцу в личном чате.')
         return
@@ -106,6 +157,12 @@ async def image_command(message: Message, session, user, settings):
     if not 1 <= len(prompt) <= 1000:
         await message.answer('Использование: /image описание изображения (от 1 до 1000 символов).')
         return
+    if state is not None and await state.get_state() == ImageInputStates.prompt.state:
+        await state.clear()
+    await _choose_image_model(message, session, user, prompt)
+
+
+async def _choose_image_model(message, session, user, prompt):
     token = secrets.token_urlsafe(12)
     _pending[user.telegram_id] = (token, time.monotonic() + 120, prompt, None)
     _catalogs.pop(user.telegram_id, None)
@@ -272,7 +329,9 @@ async def image_cancel(callback: CallbackQuery, user, settings):
     _catalogs.pop(user.telegram_id, None)
     _selected.pop(user.telegram_id, None)
     await callback.answer('Отменено. Запрос не отправлен.')
-    await callback.message.edit_text('Генерация отменена; новый запрос не отправлен.')
+    b = InlineKeyboardBuilder()
+    b.button(text='⬅️ К изображениям', callback_data='m:gen_photo')
+    await callback.message.edit_text('Генерация отменена; новый запрос не отправлен.', reply_markup=b.as_markup())
 
 
 @router.callback_query(F.data.regexp(r'^ig:start:[A-Za-z0-9_-]{16}$'))
@@ -606,10 +665,12 @@ async def image_jobs(message: Message, session, user, settings):
 
 
 @router.callback_query(F.data == 'ig:jobs')
-async def image_jobs_callback(callback: CallbackQuery, session, user, settings):
+async def image_jobs_callback(callback: CallbackQuery, session, user, settings, state: FSMContext = None):
     if not _owner_private(callback, user, settings):
         await callback.answer('Нет доступа.', show_alert=True)
         return
+    if state is not None and await state.get_state() == ImageInputStates.prompt.state:
+        await state.clear()
     await callback.answer()
     await _show_jobs_menu(callback.message, session, user.telegram_id, edit=True)
 
@@ -619,10 +680,10 @@ async def _show_jobs_menu(message, session, user_id, *, edit=False):
         MediaBillingJob.user_id == user_id, MediaBillingJob.kind == 'image')
         .order_by(MediaBillingJob.created_at.desc()).limit(10))).scalars().all()
     if not jobs:
-        if edit:
-            await _EditedResultTarget(message).answer('Заданий изображений пока нет.')
-        else:
-            await message.answer('Заданий изображений пока нет.')
+        b = InlineKeyboardBuilder()
+        b.button(text='⬅️ К изображениям', callback_data='m:gen_photo')
+        target = _EditedResultTarget(message) if edit else message
+        await target.answer('Заданий изображений пока нет.', reply_markup=b.as_markup())
         return
     b = InlineKeyboardBuilder()
     lines = []
@@ -633,6 +694,7 @@ async def _show_jobs_menu(message, session, user_id, *, edit=False):
         label = labels.get(job.status, 'неизвестный статус')
         lines.append(f'{index}. <code>{escape(job.id)}</code> — {label}')
         b.button(text=f'{index}. {label} · {job.id[:8]}', callback_data='ig:status:' + job.id)
+    b.button(text='⬅️ К изображениям', callback_data='m:gen_photo')
     b.adjust(1)
     # Нельзя превращать фото одного задания в меню другого: иначе останется чужая картинка.
     target = _EditedResultTarget(message) if edit and not (getattr(message, 'photo', None) or getattr(message, 'document', None)) else message
