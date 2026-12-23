@@ -403,6 +403,21 @@ class GroupDuelMemory(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
 
 
+class GroupArchiveEntry(Base):
+    """Новые обращения группы: доступны участникам только своей группы."""
+    __tablename__ = "group_archive_entries"
+    __table_args__ = (Index("ix_group_archive_chat_time", "chat_id", "created_at"),
+                      Index("ix_group_archive_expiry", "expires_at"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.telegram_id", ondelete="CASCADE"), nullable=False)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    answer: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
 class GroupDialog(Base):
     """Отдельный контекст каждого участника в каждой группе."""
     __tablename__ = "group_dialogs"

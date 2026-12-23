@@ -217,6 +217,14 @@ async def scheduler_loop(bot: "Bot", settings: Settings) -> None:
     tick = 0
     while True:
         try:
+            try:
+                from app.database.session import create_session
+                from app.services.group_archive import prune
+                async with create_session() as archive_session:
+                    await prune(archive_session)
+                    await archive_session.commit()
+            except Exception:
+                logger.exception("Не удалось очистить истёкшую историю групп")
             await process_subscriptions(bot, settings)
             await process_system_alerts(bot, settings)
             if tick % 5 == 0:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
 import time
 from contextlib import AsyncExitStack
@@ -20,6 +21,7 @@ from app.utils.request_progress import STREAM_PART_LIMIT, run_with_progress
 from app.utils.text import split_message
 from app.utils.group_menu import show_menu
 
+logger = logging.getLogger(__name__)
 router = Router(name="groups")
 router.message.filter(F.chat.type.in_({"group", "supergroup"}))
 router.callback_query.filter(F.message.chat.type.in_({"group", "supergroup"}))
@@ -27,6 +29,7 @@ router.callback_query.filter(F.message.chat.type.in_({"group", "supergroup"}))
 # настройки защищены, но чужой запрос никогда не ждёт из-за коллизии хеша.
 # Слабые ссылки не удерживают замки неактивных пользователей навсегда.
 _locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
+_archive_notified: set[int] = set()
 # Кнопка подтверждения одноразовая, привязана к автору и группе и живёт 5 минут.
 _clear_confirmations: dict[str, tuple[int, int, str, float]] = {}
 
@@ -78,7 +81,7 @@ async def _show_settings(message: Message, session, settings: Settings, user_id:
         f"🧹 Автоудаление: {cleanup_seconds} сек (0 — выключено)\n\n"
         "⚙️ Настройки этой группы\n\n"
         "💬 Отвечаю только на /ai или ответ на моё сообщение; обычные сообщения и @упоминания игнорирую.\n\n"
-        "Групповая история каждого участника отделена от личных диалогов. "
+        "Новые обращения к боту и ответы доступны участникам группы через /history; личные диалоги не публикуются. "
         "Переключать оплату может только владелец бота. Если платит владелец, только он меняет модель группы и запускает диалог двух ИИ.\n\n"
         "Автоудаление: кнопка ниже или /autodelete@имя_бота 5 мин (0 — выключить).\n"
         "При оплате автором его личная модель для групп имеет приоритет над моделью группы. "
@@ -186,6 +189,9 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
             await session.commit()
             await prepare(message, user.telegram_id)
             return
+        if name.lower() == "history":
+            await _show_group_history(message, session, text.partition(" ")[2])
+            return
         if name.lower() == "group_settings":
             if await _is_admin(message.bot, message.chat.id, user.telegram_id, settings.owner_id):
                 await _show_settings(message, session, settings, user.telegram_id)
@@ -205,6 +211,7 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
     if not prompt:
         await message.answer("Напишите вопрос после /ai или ответьте на сообщение бота.")
         return
+    archive_question = prompt
     if reply_to_bot:
         quoted = (getattr(reply, "text", None) or getattr(reply, "caption", None) or "").strip()[:1800]
         if quoted:
@@ -270,6 +277,17 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
                     await message.answer("⚠️ Выбранная модель недоступна. Проверьте личные настройки или /group_settings.")
                     return
             use_memory = group_memory.memory_on(prefs)
+            if use_memory and message.chat.id not in _archive_notified:
+                _archive_notified.add(message.chat.id)
+                try:
+                    await message.answer(
+                        "📚 Новые обращения к боту и его ответы сохраняются и доступны всем участникам этой группы через /history. "
+                        "Срок зависит от тарифа автора: FREE — 48 часов, TRIAL — 7 дней, PREMIUM — 30 дней, PRO — 6 месяцев. "
+                        "При отключённой групповой памяти новые записи не сохраняются."
+                    )
+                except Exception:
+                    _archive_notified.discard(message.chat.id)
+                    raise
             dialog = await _get_group_dialog(session, message.chat.id, user.telegram_id) if use_memory else None
             stateless_messages = None if use_memory else [ChatMessage(role="system", content=SYSTEM_PROMPT),
                                                           ChatMessage(role="user", content=prompt)]
@@ -290,6 +308,14 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
             if not outcome.ok:
                 await message.answer(outcome.user_error or "Ошибка запроса.")
                 return
+            if use_memory:
+                try:
+                    from app.services.group_archive import save, subscription_plan
+                    await save(session, message.chat.id, user.telegram_id, archive_question, outcome.text, subscription_plan(user))
+                    await session.commit()
+                except Exception:
+                    await session.rollback()
+                    logger.warning("Не удалось сохранить историю группы")
             parts = split_message(outcome.text, limit=STREAM_PART_LIMIT) if outcome.first_part_delivered else split_message(outcome.text)
             for part in parts[1:] if outcome.first_part_delivered else parts:
                 await message.answer(part, parse_mode=None)
@@ -300,6 +326,41 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
             if outcome.warnings:
                 footer += "\nℹ️ " + "; ".join(outcome.warnings)
             await message.answer(footer, parse_mode=None)
+
+
+async def _show_group_history(message: Message, session, query: str) -> None:
+    """Последние совпадения только этого чата; дата в UTC, ключевые слова буквально."""
+    from app.services.group_archive import search
+    query = query.strip()
+    if len(query) > 100:
+        await message.answer("Поисковая фраза слишком длинная (максимум 100 символов).")
+        return
+    day = None
+    page = 1
+    first, _, rest = query.partition(" ")
+    if first.startswith("#"):
+        if not first[1:].isdigit() or not 1 <= int(first[1:]) <= 1000:
+            await message.answer("Страница: от #1 до #1000.")
+            return
+        page = int(first[1:])
+        query = rest.strip()
+        first, _, rest = query.partition(" ")
+    if first and len(first) == 10 and first[4:5] == "-" and first[7:8] == "-":
+        try:
+            day = datetime.strptime(first, "%Y-%m-%d").date()
+        except ValueError:
+            await message.answer("Некорректная дата; пример: /history 2026-12-01 слово")
+            return
+        query = rest.strip()
+    rows = await search(session, message.chat.id, query, day, offset=(page - 1) * 3)
+    if not rows:
+        await message.answer("Совпадений нет. Архивируются новые обращения и ответы при включённой групповой памяти. Пример: /history 2026-12-01 слово", parse_mode=None)
+        return
+    await message.answer(f"📚 История группы: страница {page}, до трёх совпадений. Даты UTC. Поиск: /history слово, /history ГГГГ-ММ-ДД слово; следующая страница: /history #{page + 1} с теми же условиями. Доступно участникам группы.", parse_mode=None)
+    for row in rows:
+        text = f"{row.created_at:%Y-%m-%d %H:%M} UTC · участник {row.user_id}\n\nВопрос: {row.question}\n\nОтвет: {row.answer}"
+        for part in split_message(text):
+            await message.answer(part, parse_mode=None)
 
 
 async def _request_group_clear(message: Message, user: User, settings: Settings, scope: str) -> None:

@@ -130,6 +130,8 @@ async def delete_user_dialogs(session: "AsyncSession", user_id: int) -> int:
         await session.execute(
             delete(DialogMessage).where(DialogMessage.dialog_id.in_(list(dialog_ids)))
         )
+    from app.database.models import GroupArchiveEntry
+    await session.execute(delete(GroupArchiveEntry).where(GroupArchiveEntry.user_id == user_id))
     await session.execute(delete(GroupDuelMemory).where(GroupDuelMemory.user_id == user_id))
     await session.execute(delete(Dialog).where(Dialog.user_id == user_id))
     from app.database.models import User

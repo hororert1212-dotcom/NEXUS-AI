@@ -2,7 +2,7 @@
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
-from app.database.models import Dialog, DialogMessage, GroupDialog, GroupDuelMemory, GroupPreferences
+from app.database.models import Dialog, DialogMessage, GroupDialog, GroupDuelMemory, GroupPreferences, GroupArchiveEntry
 
 MEMORY_ROWS = 12
 MEMORY_CONTEXT_ROWS = 6
@@ -71,6 +71,7 @@ async def clear_user_group_memory(session, user_id: int) -> None:
         await session.execute(delete(GroupDialog).where(GroupDialog.user_id == user_id))
         await session.execute(delete(Dialog).where(Dialog.id.in_(ids), Dialog.user_id == user_id))
     await session.execute(delete(GroupDuelMemory).where(GroupDuelMemory.user_id == user_id))
+    await session.execute(delete(GroupArchiveEntry).where(GroupArchiveEntry.user_id == user_id))
     await session.flush()
 
 
@@ -99,4 +100,8 @@ async def clear_group_memory(session, chat_id: int, user_id: int | None = None) 
         await session.execute(delete(GroupDialog).where(*group_filter, GroupDialog.dialog_id.in_(batch)))
         await session.execute(delete(Dialog).where(Dialog.id.in_(batch)))
     await session.execute(delete(GroupDuelMemory).where(*duel_filter))
+    archive_filter = [GroupArchiveEntry.chat_id == chat_id]
+    if user_id is not None:
+        archive_filter.append(GroupArchiveEntry.user_id == user_id)
+    await session.execute(delete(GroupArchiveEntry).where(*archive_filter))
     await session.flush()
