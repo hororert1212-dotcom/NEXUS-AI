@@ -603,7 +603,7 @@ async def _show_member_personas(message, session, user_id: int, *, edit: bool = 
     for key in personas.PERSONAS:
         rows.append([InlineKeyboardButton(text=('✅ ' if key == current else '') + personas.label(key, lang),
                                           callback_data=f'g:mychar:{token}:{key}')])
-    rows.append([InlineKeyboardButton(text={'ru': '⬅️ Меню группы', 'en': '⬅️ Group menu', 'kk': '⬅️ Топ мәзірі'}[lang], callback_data='g:menu:home')])
+    rows.append([InlineKeyboardButton(text={'ru': '⬅️ Меню группы', 'en': '⬅️ Group menu', 'kk': '⬅️ Топ мәзірі'}[lang], callback_data=f'g:myback:{token}')])
     chosen = inherit if current == 'inherit' else personas.label(current, lang)
     text = {
         'ru': (f'🎭 Мой персонаж в этой группе\n\nВыбрано: {chosen}. Общий персонаж: {personas.label(group, lang)}.\n\n'
@@ -623,8 +623,10 @@ async def _show_member_personas(message, session, user_id: int, *, edit: bool = 
 @router.callback_query(F.data == 'g:my_persona')
 async def group_member_persona_open(callback: CallbackQuery, session, user):
     await callback.answer()
-    # Не редактируем публичный ответ бота или чужое меню.
-    await _show_member_personas(callback.message, session, user.telegram_id)
+    # Редактируем только главное меню, но не ответ ИИ или карточку расходов.
+    current = getattr(callback.message, 'text', None) or ''
+    is_main = current.startswith(('👥 Меню группы', '👥 Group menu', '👥 Топ мәзірі'))
+    await _show_member_personas(callback.message, session, user.telegram_id, edit=is_main)
 
 
 @router.callback_query(F.data.regexp(r'^g:mychar:[A-Za-z0-9_-]{16}:(inherit|normal|bold|kind|philosopher|poet|comedian)$'))
@@ -978,6 +980,22 @@ async def group_main_menu(callback: CallbackQuery, session, user):
     # Не перезаписываем ответ, стоимость или чужую карточку персонажа.
     edit = current.startswith(('👋 Я NEXUS AI. Чтобы пользоваться мной в группе:', '👥 Меню группы', '👥 Group menu', '👥 Топ мәзірі', '📚 Архив группы', '⚙️ Настройки', '⚙️ Модель группы', '❔ Меню группы'))
     await show_menu(callback.message, _group_menu_text(lang), reply_markup=_group_menu_keyboard(lang, me.username or ''), edit=edit)
+
+
+@router.callback_query(F.data.regexp(r'^g:myback:[A-Za-z0-9_-]{16}$'))
+async def group_member_persona_back(callback: CallbackQuery, session, user):
+    token = callback.data.rsplit(':', 1)[-1]
+    saved = _member_persona_menus.get(token)
+    if not saved or saved[0] != callback.message.chat.id or saved[1] != user.telegram_id:
+        await callback.answer('Это меню другого участника или оно устарело. Откройте меню группы заново.', show_alert=True)
+        return
+    # Даже после истечения срока выбора автор может вернуться в главное меню.
+    lang = await interface_language(session, user.telegram_id)
+    me = await callback.bot.me()
+    await callback.answer()
+    await show_menu(callback.message, _group_menu_text(lang),
+                    reply_markup=_group_menu_keyboard(lang, me.username or ''), edit=True)
+    _member_persona_menus.pop(token, None)
 
 
 async def _ask_for_menu_reply(callback, user_id: int, kind: str):

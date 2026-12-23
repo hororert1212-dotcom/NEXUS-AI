@@ -152,11 +152,39 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
             # Полное меню для участников, доступное без команд.
             footer = bot.session.messages[-1]
             assert any(b.callback_data == 'g:menu:home' for row in footer.reply_markup.inline_keyboard for b in row)
+            # Кнопка под стоимостью не должна перезаписывать сообщение с ценой.
+            old_footer = footer.text
+            footer_persona = CallbackQuery(id='footer-persona', from_user=member, chat_instance='group', message=footer, data='g:my_persona')
+            sent_before_footer = bot.session.actions.count('sendMessage')
+            await dp.feed_update(bot, Update(update_id=5141, callback_query=footer_persona), settings=settings)
+            assert bot.session.actions.count('sendMessage') == sent_before_footer + 1
+            assert bot.session.messages[-1].message_id != footer.message_id and footer.text == old_footer
             main_click = CallbackQuery(id='group-menu', from_user=member, chat_instance='group', message=footer, data='g:menu:home')
             await dp.feed_update(bot, Update(update_id=515, callback_query=main_click), settings=settings)
             group_main = bot.session.messages[-1]
             buttons = [b.callback_data for row in group_main.reply_markup.inline_keyboard for b in row]
             assert {'g:menu:ask', 'g:menu:history', 'g:my_persona', 'duelnew', 'g:menu:clearme', 'g:menu:admin'} <= set(buttons)
+            # Главное меню → личный персонаж → выбор → возврат: одно сообщение.
+            sent_before_nav = bot.session.actions.count('sendMessage')
+            open_persona = CallbackQuery(id='open-persona-in-menu', from_user=member, chat_instance='group', message=group_main, data='g:my_persona')
+            await dp.feed_update(bot, Update(update_id=5151, callback_query=open_persona), settings=settings)
+            persona_screen = bot.session.messages[-1]
+            assert persona_screen.message_id == group_main.message_id
+            select_button = next(b for row in persona_screen.reply_markup.inline_keyboard for b in row if (b.callback_data or '').endswith(':bold'))
+            select_persona = CallbackQuery(id='select-in-menu', from_user=member, chat_instance='group', message=persona_screen, data=select_button.callback_data)
+            await dp.feed_update(bot, Update(update_id=5152, callback_query=select_persona), settings=settings)
+            persona_screen = bot.session.messages[-1]
+            back_data = next(b.callback_data for row in persona_screen.reply_markup.inline_keyboard for b in row if (b.callback_data or '').startswith('g:myback:'))
+            foreign_back = CallbackQuery(id='foreign-back', from_user=author, chat_instance='group', message=persona_screen, data=back_data)
+            edit_before = bot.session.actions.count('editMessageText')
+            await dp.feed_update(bot, Update(update_id=5153, callback_query=foreign_back), settings=settings)
+            assert bot.session.actions.count('editMessageText') == edit_before
+            back = CallbackQuery(id='back-in-menu', from_user=member, chat_instance='group', message=persona_screen, data=back_data)
+            await dp.feed_update(bot, Update(update_id=5154, callback_query=back), settings=settings)
+            group_main = bot.session.messages[-1]
+            assert group_main.message_id == persona_screen.message_id
+            assert group_main.text.startswith('👥 Меню группы')
+            assert bot.session.actions.count('sendMessage') == sent_before_nav
             denied_settings = CallbackQuery(id='no-admin-menu', from_user=member, chat_instance='group', message=group_main, data='g:menu:admin')
             await dp.feed_update(bot, Update(update_id=516, callback_query=denied_settings), settings=settings)
             assert 'администратор' in (bot.session.callback_answers[-1] or '')
