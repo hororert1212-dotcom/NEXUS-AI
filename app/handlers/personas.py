@@ -26,17 +26,17 @@ async def _show(callback, session, user):
             'результат зависит от модели. Обычные лимиты и списание NC сохраняются. '
             'Переключение бесплатно и не отправляет запрос ИИ. Настройка действует только в личном чате; '
             'для группы администратор выбирает характер в /group_settings или /characters.\n\n'
-            'Прежняя история остаётся в диалоге: при желании начните новый чат.')
+            '«Дерзкий» может использовать ненормативную лексику. Прежняя история остаётся в диалоге: при желании начните новый чат.')
     if lang == 'en':
         text = (f'🎭 <b>Characters</b>\n\nSelected: <b>{personas.label(current, lang)}</b>. Choose a character, then open the chat or send a message.\n\n'
                 'This is a playful style for your selected model, not a separate model. Results depend on the model; normal NC charges and limits apply. '
                 'Changing character is free and makes no AI request. This setting applies only to private chat; a group administrator chooses separately in /group_settings or /characters. '
-                'The existing chat history remains; start a new chat if desired.')
+                'Cheeky may use strong language. The existing chat history remains; start a new chat if desired.')
     elif lang == 'kk':
         text = (f'🎭 <b>Кейіпкерлер</b>\n\nТаңдалды: <b>{personas.label(current, lang)}</b>. Кейіпкерді таңдап, чатты ашыңыз немесе хабарлама жіберіңіз.\n\n'
                 'Бұл бөлек модель емес, таңдалған модельдің ойын-сауық стилі. Нәтиже модельге байланысты; әдеттегі NC төлемі мен лимиттер сақталады. '
                 'Кейіпкерді ауыстыру тегін және ЖИ сұрауын жібермейді. Бұл баптау тек жеке чатқа қатысты; топ әкімшісі /group_settings немесе /characters арқылы бөлек таңдайды. '
-                'Бұрынғы чат тарихы сақталады; қажет болса жаңа чат ашыңыз.')
+                'Өжет кейіпкер балағат сөздер қолдануы мүмкін. Бұрынғы чат тарихы сақталады; қажет болса жаңа чат ашыңыз.')
     try:
         await callback.message.edit_text(text, reply_markup=b.as_markup(), parse_mode='HTML')
     except TelegramBadRequest as exc:

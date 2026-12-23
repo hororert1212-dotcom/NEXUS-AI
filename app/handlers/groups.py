@@ -609,13 +609,13 @@ async def _show_member_personas(message, session, user_id: int, *, edit: bool = 
         'ru': (f'🎭 Мой персонаж в этой группе\n\nВыбрано: {chosen}. Общий персонаж: {personas.label(group, lang)}.\n\n'
                'Выбор влияет только на ответы вам в этой группе и виден участникам. Кнопки работают только для автора меню 10 минут. '
                'Модель, плательщик, ограничения и баланс не меняются. Выбор стиля бесплатен, запросы ИИ тарифицируются обычно. '
-               'История диалога сохраняется; при серьёзных вопросах модель может отвечать без шуток.'),
+               '«Дерзкий» может использовать мат, видимый всей группе. История сохраняется; при серьёзных вопросах модель может отвечать без шуток.'),
         'en': (f'🎭 My character in this group\n\nSelected: {chosen}. Group default: {personas.label(group, lang)}.\n\n'
                'Only your answers in this group are affected; members can see this menu. Its buttons work only for its author for 10 minutes. '
-               'The model, payer, limits and balance do not change. Choosing is free; AI requests are charged normally. Chat history remains.'),
+               'The model, payer, limits and balance do not change. Choosing is free; AI requests are charged normally. Cheeky may use strong language visible to the group. Chat history remains.'),
         'kk': (f'🎭 Осы топтағы кейіпкерім\n\nТаңдалды: {chosen}. Топтың әдепкісі: {personas.label(group, lang)}.\n\n'
                'Таңдау тек осы топтағы сізге жауаптарға әсер етеді; мәзір топқа көрінеді. Түймелер тек мәзір авторына 10 минут жұмыс істейді. '
-               'Модель, төлеуші, лимиттер және баланс өзгермейді. Таңдау тегін; ЖИ сұраулары әдеттегідей төленеді. Диалог тарихы сақталады.'),
+               'Модель, төлеуші, лимиттер және баланс өзгермейді. Таңдау тегін; ЖИ сұраулары әдеттегідей төленеді. Өжет кейіпкер топқа көрінетін балағат сөздер қолдануы мүмкін. Диалог тарихы сақталады.'),
     }[lang]
     await show_menu(message, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), edit=edit)
 
@@ -655,7 +655,7 @@ async def _show_personas(message, session, chat_id: int, *, edit: bool):
         '🎭 Персонажи группы\n\n'
         f'Текущий: {personas.PERSONAS[current][0]}. Это общий вариант по умолчанию: участники могут выбрать свой через /my_character. '
         'личные чаты и другие группы не изменяются. Меняют только администратор группы или владелец.\n\n'
-        'Режим развлекательный, стиль не гарантируется моделью. В обычном режиме действует личная настройка стиля участника; '
+        'Режим развлекательный, стиль не гарантируется моделью. «Дерзкий» может использовать мат, видимый всей группе. В обычном режиме действует личная настройка стиля участника; '
         'в остальных — стиль персонажа. Модель, память, лимиты и списание NC остаются прежними. '
         'Бот отвечает только на /ai и ответы на свои сообщения.',
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), edit=edit)
