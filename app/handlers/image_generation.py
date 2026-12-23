@@ -5,6 +5,7 @@ import asyncio
 import secrets
 import time
 from html import escape
+from types import SimpleNamespace
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -20,6 +21,9 @@ from app.services.message_cleanup import preserve_ai_response
 router = Router(name='image_generation')
 _pending: dict[int, tuple[str, float, str]] = {}
 _locks: dict[int, asyncio.Lock] = {}
+_tracking: dict[str, SimpleNamespace] = {}
+POLL_INTERVAL = 5
+POLL_ATTEMPTS = 60
 
 
 def _owner_private(obj, user, settings):
@@ -102,30 +106,114 @@ async def image_start(callback: CallbackQuery, session, user, settings):
             await callback.message.answer('⚠️ Результат отправки неизвестен. Не повторяйте запрос до сверки с Polza. /image_jobs')
             return
         job = await session.get(MediaBillingJob, job_id, populate_existing=True)
-        await show_result(callback.message, job_id, status, url, job.provider_id if job else None)
+        if status == 'processing':
+            start_tracking(callback.message.bot, callback.message.chat.id, user.telegram_id, settings, job_id)
+        await show_result(callback.message, session, user.telegram_id, job_id, status, url, job)
 
 
-async def show_result(message, job_id, status, url, provider_id=None):
+async def show_result(message, session, user_id, job_id, status, url, job=None):
+    """Показывает только учтённую сумму; резерв не выдаётся за стоимость."""
     texts = {
-        'processing': '⏳ Задание принято. Нажмите «Проверить результат» позже; повторной генерации не будет.',
+        'processing': '⏳ Задание принято. Бот проверит готовность автоматически; повторной генерации не будет.',
         'completed': '✅ Изображение готово.',
-        'settled': '✅ Задание уже рассчитано.',
-        'failed': '❌ Генерация не завершилась. Стоимость учтена по ответу провайдера.',
-        'review': '⚠️ Результат или стоимость требуют ручной сверки с Polza. Резерв остаётся удержанным; не повторяйте вслепую.',
+        'settled': '✅ Результат задания.',
+        'failed': '❌ Генерация не завершилась.',
+        'review': '⚠️ Результат или стоимость требуют ручной сверки с Polza. Не повторяйте запрос вслепую.',
         'dispatching': '⚠️ Ответ на отправку потерян. Сверьте расходы и задания в Polza; повторно не отправляйте.',
         'reserved': '⚠️ Задание осталось в резерве до отправки. Требуется ручная проверка.',
         'cancelled': 'Задание отменено до отправки.',
     }
     text = texts.get(status, '⚠️ Неизвестное состояние. Требуется ручная сверка.')
-    if url:
-        text += f'\n\n<a href="{escape(url, quote=True)}">Открыть изображение</a>'
-    elif status == 'completed':
+    if job is not None:
+        from app.services.display_currency import format_balance, format_charge
+        if job.status == 'settled' and job.actual_nc is not None:
+            charge = await format_charge(session, user_id, job.actual_nc)
+            text += f'\n💳 Списано: {escape(charge)}'
+        elif job.status in ('reserved', 'dispatching', 'processing', 'review'):
+            try:
+                held = await format_balance(session, user_id, job.reserved_nc)
+            except Exception:
+                held = f'{job.reserved_nc:g} NC'
+            text += f'\n🔒 Удержан резерв: {escape(held)} (не итоговая стоимость).'
+            if job.status == 'review' and job.actual_nc is not None:
+                try:
+                    reported = await format_balance(session, user_id, job.actual_nc)
+                except Exception:
+                    reported = f'{job.actual_nc:g} NC'
+                text += f'\nРасчёт по данным провайдера: {escape(reported)}; итоговое списание требует сверки.'
+            elif job.status == 'review':
+                text += '\nИтоговая стоимость пока неизвестна.'
+        elif job.status == 'cancelled':
+            text += '\nРезерв возвращён.'
+    if not url and status == 'completed':
         text += '\nПровайдер не вернул поддерживаемую ссылку на изображение.'
     text += f'\n\nID задания: <code>{escape(job_id)}</code>'
-    if provider_id:
-        text += f'\nID Polza: <code>{escape(provider_id)}</code>'
+    if job is not None and job.provider_id:
+        text += f'\nID Polza: <code>{escape(job.provider_id)}</code>'
     with preserve_ai_response():
+        if url:
+            try:
+                await message.answer_photo(photo=url, caption=text, reply_markup=result_kb(job_id), parse_mode='HTML')
+                return
+            except Exception:
+                # Telegram может не загрузить URL или отклонить формат. Не повторяем генерацию.
+                text += f'\n\nНе удалось отправить фото в Telegram. <a href="{escape(url, quote=True)}">Открыть изображение</a>'
         await message.answer(text, reply_markup=result_kb(job_id), parse_mode='HTML')
+
+
+class _ChatTarget:
+    """Отправка фонового результата без сохранения объекта запроса Telegram."""
+    def __init__(self, bot, chat_id):
+        self.bot, self.chat_id = bot, chat_id
+
+    async def answer(self, text, **kwargs):
+        return await self.bot.send_message(self.chat_id, text, **kwargs)
+
+    async def answer_photo(self, **kwargs):
+        return await self.bot.send_photo(self.chat_id, **kwargs)
+
+
+def start_tracking(bot, chat_id, user_id, settings, job_id):
+    if job_id in _tracking:
+        return
+    state = SimpleNamespace(lock=asyncio.Lock(), delivered=asyncio.Event(), task=None)
+    _tracking[job_id] = state
+    state.task = asyncio.create_task(_track_result(bot, chat_id, user_id, settings, job_id, state))
+
+
+async def _track_result(bot, chat_id, user_id, settings, job_id, state):
+    """Только GET: таймер живёт в процессе, после перезапуска доступна ручная проверка."""
+    from app.database.session import create_session
+    target = _ChatTarget(bot, chat_id)
+    try:
+        for _ in range(POLL_ATTEMPTS):
+            try:
+                await asyncio.wait_for(state.delivered.wait(), timeout=POLL_INTERVAL)
+                return
+            except asyncio.TimeoutError:
+                pass
+            async with state.lock:
+                if state.delivered.is_set():
+                    return
+                try:
+                    async with create_session() as session:
+                        status, url = await polza_image.check(session, user_id, settings, job_id)
+                        if status == 'processing':
+                            continue
+                        job = await session.get(MediaBillingJob, job_id, populate_existing=True)
+                        await show_result(target, session, user_id, job_id, status, url, job)
+                        state.delivered.set()
+                        return
+                except Exception:
+                    # При сбое сети повторяем только опрос; данные и ключи не логируем.
+                    continue
+        try:
+            await target.answer('⏳ Результат ещё не получен. Проверьте его кнопкой в /image_jobs; новая генерация не запускается.')
+        except Exception:
+            pass  # Пользователь может восстановить результат через /image_jobs.
+    finally:
+        if _tracking.get(job_id) is state:
+            _tracking.pop(job_id, None)
 
 
 @router.callback_query(F.data.regexp(r'^ig:status:[0-9a-f]{32}$'))
@@ -135,13 +223,19 @@ async def image_status(callback: CallbackQuery, session, user, settings):
         return
     job_id = callback.data.rsplit(':', 1)[1]
     await callback.answer('Проверяю…')
-    try:
-        status, url = await polza_image.check(session, user.telegram_id, settings, job_id)
-    except polza_image.ImageError as exc:
-        await callback.message.answer(escape(str(exc)), parse_mode='HTML')
-        return
-    job = await session.get(MediaBillingJob, job_id, populate_existing=True)
-    await show_result(callback.message, job_id, status, url, job.provider_id if job else None)
+    state = _tracking.get(job_id)
+    lock = state.lock if state else asyncio.Lock()
+    async with lock:
+        try:
+            status, url = await polza_image.check(session, user.telegram_id, settings, job_id)
+        except polza_image.ImageError as exc:
+            await callback.message.answer(escape(str(exc)), parse_mode='HTML')
+            return
+        job = await session.get(MediaBillingJob, job_id, populate_existing=True)
+        await show_result(callback.message, session, user.telegram_id, job_id, status, url, job)
+        if state is not None and status != 'processing':
+            state.delivered.set()
+
 
 
 @router.message(Command('image_jobs'))
@@ -156,4 +250,4 @@ async def image_jobs(message: Message, session, user, settings):
         await message.answer('Заданий изображений пока нет.')
         return
     for job in jobs:
-        await show_result(message, job.id, job.status, None, job.provider_id)
+        await show_result(message, session, user.telegram_id, job.id, job.status, None, job)

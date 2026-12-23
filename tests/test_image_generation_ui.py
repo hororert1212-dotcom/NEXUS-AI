@@ -5,7 +5,7 @@ from app.handlers import image_generation as ui
 
 
 def cb(data):
-    return SimpleNamespace(data=data, answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock()))
+    return SimpleNamespace(data=data, answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock(), answer_photo=AsyncMock(), bot=object(), chat=SimpleNamespace(id=12)))
 
 
 async def test_confirmation_is_single_use_and_does_not_leak_prompt(monkeypatch):
@@ -18,6 +18,7 @@ async def test_confirmation_is_single_use_and_does_not_leak_prompt(monkeypatch):
     await ui.image_command(message, session, user, None)
     token = ui._pending[user.telegram_id][0]
     monkeypatch.setattr(ui.polza_image, 'start', AsyncMock(return_value=('processing', None)))
+    monkeypatch.setattr(ui, 'start_tracking', lambda *args: None)
     callback = cb('ig:start:' + token)
     await ui.image_start(callback, session, user, None)
     await ui.image_start(callback, session, user, None)
@@ -49,3 +50,116 @@ async def test_nonowner_cannot_submit_or_poll(monkeypatch):
     await ui.image_status(cb('ig:status:' + 'a' * 32), None, user, None)
     start.assert_not_awaited()
     check.assert_not_awaited()
+
+
+async def test_sends_photo_and_actual_charge_in_selected_currency(session, user_factory, monkeypatch):
+    from decimal import Decimal
+    from app.services import display_currency
+    user = await user_factory(user_id=92110)
+    from app.services.settings_service import set_value
+    await set_value(session, f'display_currency:{user.telegram_id}', 'RUB')
+    job = SimpleNamespace(status='settled', actual_nc=Decimal('3000'), reserved_nc=Decimal('4000'), provider_id='gen_123')
+    message = SimpleNamespace(answer_photo=AsyncMock(), answer=AsyncMock())
+    await ui.show_result(message, session, user.telegram_id, 'a' * 32, 'completed',
+                         'https://storage.polza.ai/result.png', job)
+    message.answer_photo.assert_awaited_once()
+    message.answer.assert_not_awaited()
+    kwargs = message.answer_photo.await_args.kwargs
+    assert kwargs['photo'] == 'https://storage.polza.ai/result.png'
+    assert 'Списано:' in kwargs['caption'] and '₽' in kwargs['caption'] and '3000 NC' in kwargs['caption']
+    assert 'Удержан резерв' not in kwargs['caption']
+
+
+async def test_photo_error_sends_link_and_cost_without_new_generation(session, user_factory, monkeypatch):
+    from decimal import Decimal
+    user = await user_factory(user_id=92111)
+    job = SimpleNamespace(status='settled', actual_nc=Decimal('20'), reserved_nc=Decimal('50'), provider_id='gen_123')
+    message = SimpleNamespace(answer_photo=AsyncMock(side_effect=RuntimeError('telegram')), answer=AsyncMock())
+    generate = AsyncMock()
+    monkeypatch.setattr(ui.polza_image, 'start', generate)
+    await ui.show_result(message, session, user.telegram_id, 'b' * 32, 'completed',
+                         'https://storage.polza.ai/result.png?a=1&b=2', job)
+    assert 'Списано:' in message.answer.await_args.args[0]
+    assert 'Открыть изображение' in message.answer.await_args.args[0]
+    assert '&amp;' in message.answer.await_args.args[0]
+    generate.assert_not_awaited()
+
+
+async def test_unknown_cost_distinguished_from_reserve(session, user_factory):
+    from decimal import Decimal
+    user = await user_factory(user_id=92112)
+    job = SimpleNamespace(status='review', actual_nc=None, reserved_nc=Decimal('500'), provider_id='gen_123')
+    message = SimpleNamespace(answer_photo=AsyncMock(), answer=AsyncMock())
+    await ui.show_result(message, session, user.telegram_id, 'c' * 32, 'review',
+                         'https://storage.polza.ai/result.png', job)
+    caption = message.answer_photo.await_args.kwargs['caption']
+    assert 'Удержан резерв' in caption and 'не итоговая стоимость' in caption
+    assert 'Итоговая стоимость пока неизвестна' in caption and 'Списано:' not in caption
+
+
+async def test_auto_poll_sends_one_photo_with_actual_charge(db, user_factory, settings, monkeypatch):
+    import asyncio
+    from decimal import Decimal
+    from app.database.session import create_session
+    from app.services import media_billing
+    user = await user_factory(user_id=92113, credits='100')
+    job_id = 'd' * 32
+    async with create_session() as session:
+        await media_billing.reserve(session, job_id=job_id, user_id=user.telegram_id, kind='image', amount=Decimal('40'))
+        await media_billing.mark_dispatching(session, job_id)
+        await media_billing.mark_processing(session, job_id, 'gen_123')
+        await session.commit()
+    async def check(session, user_id, settings, requested):
+        assert requested == job_id
+        await media_billing.settle(session, job_id, Decimal('7'))
+        await session.commit()
+        return 'completed', 'https://storage.polza.ai/result.png'
+    monkeypatch.setattr(ui.polza_image, 'check', AsyncMock(side_effect=check))
+    monkeypatch.setattr(ui, 'POLL_INTERVAL', 0.001)
+    bot = SimpleNamespace(send_message=AsyncMock(), send_photo=AsyncMock())
+    ui.start_tracking(bot, user.telegram_id, user.telegram_id, settings, job_id)
+    task = ui._tracking[job_id].task
+    await asyncio.wait_for(task, timeout=3)
+    bot.send_photo.assert_awaited_once()
+    assert 'Списано:' in bot.send_photo.await_args.kwargs['caption']
+    assert '7.000 NC' in bot.send_photo.await_args.kwargs['caption']
+    assert job_id not in ui._tracking
+
+
+async def test_manual_status_during_auto_poll_avoids_duplicate(session, user_factory, settings, monkeypatch):
+    import asyncio
+    from decimal import Decimal
+    from app.services import media_billing
+    user = await user_factory(user_id=settings.owner_id, credits='100')
+    job_id = 'e' * 32
+    await media_billing.reserve(session, job_id=job_id, user_id=user.telegram_id, kind='image', amount=Decimal('40'))
+    await media_billing.mark_dispatching(session, job_id)
+    await media_billing.mark_processing(session, job_id, 'gen_123')
+    await session.commit()
+    async def check(s, user_id, settings, requested):
+        await media_billing.settle(s, job_id, Decimal('7'))
+        await s.commit()
+        return 'completed', 'https://storage.polza.ai/result.png'
+    monkeypatch.setattr(ui.polza_image, 'check', AsyncMock(side_effect=check))
+    monkeypatch.setattr(ui, '_owner_private', lambda *_: True)
+    monkeypatch.setattr(ui, 'POLL_INTERVAL', 2)
+    bot = SimpleNamespace(send_message=AsyncMock(), send_photo=AsyncMock())
+    ui.start_tracking(bot, user.telegram_id, user.telegram_id, settings, job_id)
+    task = ui._tracking[job_id].task
+    callback = cb('ig:status:' + job_id)
+    await ui.image_status(callback, session, user, settings)
+    await asyncio.wait_for(task, 3)
+    callback.message.answer_photo.assert_awaited_once()
+    bot.send_photo.assert_not_awaited()
+    assert ui.polza_image.check.await_count == 1
+
+
+async def test_review_amount_is_not_presented_as_final_charge(session, user_factory):
+    from decimal import Decimal
+    user = await user_factory(user_id=92114)
+    job = SimpleNamespace(status='review', actual_nc=Decimal('600'), reserved_nc=Decimal('500'), provider_id='gen_123')
+    message = SimpleNamespace(answer_photo=AsyncMock(), answer=AsyncMock())
+    await ui.show_result(message, session, user.telegram_id, 'f' * 32, 'review', None, job)
+    text = message.answer.await_args.args[0]
+    assert 'Удержан резерв' in text and 'Расчёт по данным провайдера' in text
+    assert 'итоговое списание требует сверки' in text and 'Списано:' not in text
