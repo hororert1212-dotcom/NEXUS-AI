@@ -15,7 +15,7 @@ TIMEOUT = 15
 
 
 async def candidates(session, user, settings):
-    entries = await router.list_for_user(session, effective_plan(user, settings).value, settings)
+    entries = await router.list_for_user(session, effective_plan(user, settings).value, settings, include_unavailable=True)
     selected = []
     skipped = 0
     for model, provider, usable, allowed in entries:

@@ -72,3 +72,56 @@ async def test_old_callbacks_cannot_open_legacy_records(session, user_factory, s
     await admin.cb_model_actions(cb, session, owner, settings, SimpleNamespace())
     assert 'скрыта' in cb.answer.await_args.args[0]
     assert await session.get(AIModel, model.id) is not None
+
+
+async def test_user_catalog_hides_unavailable_but_diagnostic_keeps_records(session, settings):
+    from app.ai.polza_catalog import sync_catalog
+    from tests.test_polza_catalog import record
+    await polza_only.apply(session, settings)
+    polza = (await session.execute(select(Provider).where(Provider.name == 'polza'))).scalar_one()
+    polza.api_key = 'test-key'
+    polza.api_key_env = None
+    await sync_catalog(session, polza, {'example/working': record('example/working'), 'example/down': record('example/down')}, 42)
+    from app.database.models import AIModel
+    down = (await session.execute(select(AIModel).where(AIModel.slug == 'example/down'))).scalar_one()
+    down.status = 'down'
+    await session.flush()
+    visible = await router.list_for_user(session, 'owner', settings)
+    assert [row[0].slug for row in visible] == ['example/working']
+    diagnostic = await router.list_for_user(session, 'owner', settings, include_unavailable=True)
+    assert {row[0].slug for row in diagnostic} >= {'example/working', 'example/down'}
+    assert await session.get(AIModel, down.id) is not None
+
+
+async def test_group_selection_hides_unpriced_models_and_disabled_legacy(session, settings):
+    from app.ai.polza_catalog import sync_catalog
+    from app.handlers.groups import _model_choices
+    from tests.test_polza_catalog import record
+    await polza_only.apply(session, settings)
+    polza = (await session.execute(select(Provider).where(Provider.name == 'polza'))).scalar_one()
+    polza.api_key, polza.api_key_env = 'fake', None
+    await sync_catalog(session, polza, {'example/good': record('example/good'), 'example/bad': record('example/bad')}, 42)
+    from app.database.models import AIModel
+    bad = (await session.execute(select(AIModel).where(AIModel.slug == 'example/bad'))).scalar_one()
+    await sync_catalog(session, polza, {'example/bad': record('example/bad', overrides=[{'price': '9'}])}, 42)
+    choices = await _model_choices(session, settings)
+    assert {model.slug for model, _ in choices} == {'example/good'}
+    assert await session.get(AIModel, bad.id) is not None
+
+
+async def test_quota_panel_hides_old_providers_and_rejects_old_id(session, user_factory, settings, monkeypatch):
+    from types import SimpleNamespace
+    from app.admin import requests as admin
+    await polza_only.apply(session, settings)
+    owner = await user_factory(user_id=settings.owner_id)
+    old = (await session.execute(select(Provider).where(Provider.name == 'openai'))).scalar_one()
+    render = AsyncMock()
+    monkeypatch.setattr(admin, 'admin_edit', render)
+    state = SimpleNamespace(set_state=AsyncMock(), clear=AsyncMock())
+    await admin.quotas(SimpleNamespace(), session, owner, settings, state)
+    text = render.await_args.args[1]
+    assert 'polza' in text and 'openai' not in text
+    message = SimpleNamespace(text=f'api {old.id} 5', answer=AsyncMock())
+    await admin.set_quota(message, session, owner, settings, state)
+    assert 'скрыто' in message.answer.await_args.args[0]
+    assert await get_raw(session, f'request_limit:api:{old.id}') is None

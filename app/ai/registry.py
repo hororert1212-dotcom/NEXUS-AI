@@ -131,6 +131,23 @@ def model_usable(
     )
 
 
+async def model_selectable(session, model: AIModel, provider: Provider, settings: Settings) -> bool:
+    """Безопасный список выбора; не удаляет настройки и не меняет статус модели."""
+    if not model_usable(model, provider, settings) or model.status == ModelStatus.QUOTA.value:
+        return False
+    from app.services.polza_only import POLICY_KEY
+    from app.services.settings_service import get_raw
+    if await get_raw(session, POLICY_KEY) and provider.name != 'polza':
+        return False
+    from app.ai.pricing import is_polza, model_credit_rate, PricingConfigurationError
+    if is_polza(provider):
+        try:
+            await model_credit_rate(session, model)
+        except PricingConfigurationError:
+            return False
+    return True
+
+
 async def usable_models(
     session: "AsyncSession",
     plan: str,

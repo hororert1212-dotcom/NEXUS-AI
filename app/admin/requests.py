@@ -44,6 +44,9 @@ async def quotas(callback: CallbackQuery, session, user, settings, state: FSMCon
     if await ensure_admin(callback, user, settings, Permission.MANAGE_LIMITS) is None:
         return
     providers = (await session.execute(select(Provider).order_by(Provider.id))).scalars().all()
+    from app.services.polza_only import POLICY_KEY
+    if await get_raw(session, POLICY_KEY):
+        providers = [provider for provider in providers if provider.name == 'polza']
     lines = ["⚡ <b>Лимиты запросов за 5 часов</b>",
              "Считаются попытки к API, включая ошибки. Лимиты тарифов действуют дополнительно.",
              "Владелец не ограничивается персональной квотой, но ограничивается общей квотой API.\n"]
@@ -71,8 +74,13 @@ async def set_quota(message: Message, session, user, settings, state: FSMContext
         await message.answer("Формат: api ID N или user ID N; N от -1 до 1000000.")
         return
     model = Provider if kind == "api" else User
-    if await session.get(model, ident) is None:
+    target = await session.get(model, ident)
+    if target is None:
         await message.answer("API или пользователь с таким ID не найден.")
+        return
+    from app.services.polza_only import POLICY_KEY
+    if kind == "api" and target.name != 'polza' and await get_raw(session, POLICY_KEY):
+        await message.answer("Старое подключение скрыто; доступна только Polza.")
         return
     key = f"request_limit:{kind}:{ident}"
     await set_value(session, key, limit, updated_by=user.telegram_id)

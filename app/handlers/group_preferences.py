@@ -98,7 +98,7 @@ async def group_preferences_models(callback: CallbackQuery, session, user, setti
     plan = effective_plan(user, settings).value
     available = []
     for model, provider in rows:
-        if not registry.model_usable(model, provider, settings):
+        if not await registry.model_selectable(session, model, provider, settings):
             continue
         try:
             registry.ensure_access(model, plan)
@@ -133,7 +133,7 @@ async def group_preferences_model(callback: CallbackQuery, session, user, settin
     if model_id:
         model = await session.get(AIModel, model_id)
         provider = await session.get(Provider, model.provider_id) if model else None
-        if model is None or provider is None or not registry.model_usable(model, provider, settings):
+        if model is None or provider is None or not await registry.model_selectable(session, model, provider, settings):
             await callback.answer("Модель недоступна", show_alert=True)
             return
         try:

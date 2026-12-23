@@ -799,7 +799,7 @@ async def _model_choices(session, settings: Settings):
         .order_by(AIModel.priority, AIModel.id)
     )).all()
     return [(model, provider) for model, provider in rows
-            if registry.model_usable(model, provider, settings)]
+            if await registry.model_selectable(session, model, provider, settings)]
 
 
 @router.callback_query(F.data.startswith("g:models:"))

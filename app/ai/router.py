@@ -113,8 +113,8 @@ def _no_model_reason(plan: str, settings: Settings, vision: bool) -> str:
 
 
 async def list_for_user(
-    session: "AsyncSession", plan: str, settings: Settings
-) -> list[tuple[AIModel, Provider, bool]]:
+    session: "AsyncSession", plan: str, settings: Settings, *, include_unavailable: bool = False
+) -> list[tuple[AIModel, Provider, bool, bool]]:
     """Все модели для показа в меню: (model, provider, usable, allowed)."""
     from sqlalchemy import select
 
@@ -135,6 +135,16 @@ async def list_for_user(
         if polza_only and provider.name != 'polza':
             continue
         allowed = capabilities.can_use(model, plan)
+        if polza_only and not include_unavailable:
+            # Старые и неподтверждённые модели не показываем пользователям,
+            # но оставляем в базе и в отдельной проверке владельца.
+            if not registry.model_usable(model, provider, settings) or model.status == 'quota':
+                continue
+            from app.ai.pricing import model_credit_rate, PricingConfigurationError
+            try:
+                await model_credit_rate(session, model)
+            except PricingConfigurationError:
+                continue
         usable = allowed and registry.model_usable(model, provider, settings)
         result.append((model, provider, usable, allowed))
-    return result  # type: ignore[return-value]
+    return result
