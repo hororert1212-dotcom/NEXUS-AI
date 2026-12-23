@@ -13,6 +13,7 @@ RUB_PER_STAR = Decimal('1.4932')
 LABELS = {'RUB': '₽', 'USD': '$', 'KZT': '₸', 'STAR': '⭐', 'NC': 'NC'}
 _rates = None
 _cached_at = None
+_failed_at = None
 _lock = asyncio.Lock()
 
 
@@ -48,19 +49,22 @@ def parse_cbr(content: bytes, today: date | None = None) -> dict[str, Decimal]:
 
 
 async def get_rates() -> dict[str, Decimal]:
-    global _rates, _cached_at
+    global _rates, _cached_at, _failed_at
     async with _lock:
         if (_rates is not None and _cached_at and _cached_at.date() == datetime.utcnow().date()
                 and datetime.utcnow() - _cached_at < timedelta(hours=6)):
             return _rates
+        if _failed_at and datetime.utcnow() - _failed_at < timedelta(seconds=30):
+            raise RatesUnavailable('Курс ЦБ временно недоступен. Попробуйте позже.')
         try:
             async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
                 response = await client.get('https://www.cbr.ru/scripts/XML_daily.asp')
                 response.raise_for_status()
                 rates = parse_cbr(response.content)
-            _rates, _cached_at = rates, datetime.utcnow()
+            _rates, _cached_at, _failed_at = rates, datetime.utcnow(), None
             return rates
         except (httpx.HTTPError, RatesUnavailable) as exc:
+            _failed_at = datetime.utcnow()
             raise RatesUnavailable('Не удалось получить актуальный курс ЦБ. Попробуйте позже.') from exc
 
 
@@ -106,3 +110,16 @@ async def format_balance(session, user_id: int, nc) -> str:
     precision = Decimal('1') if currency == 'KZT' else Decimal('0.01')
     result = result.quantize(precision, rounding=ROUND_HALF_UP)
     return f'≈ {result:f} {LABELS[currency]} ({nc:g} NC)'
+
+
+async def format_charge(session, user_id: int, nc) -> str:
+    """Отображает уже списанные NC, не меняя их и не выдавая эквивалент за платёж."""
+    try:
+        value = await format_balance(session, user_id, nc)
+    except Exception:
+        # Ошибка интерфейса или курса никогда не должна скрывать ответ ИИ.
+        return f'−{nc:g} NC'
+    if value.startswith('≈ '):
+        value = '≈ −' + value[2:]
+        return value.replace(' (', ' (−', 1)
+    return '−' + value

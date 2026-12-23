@@ -31,6 +31,8 @@ def make_message():
 
 async def test_two_models_dialogue_billed_per_turn_without_private_history(session, user_factory, settings, fake_provider):
     owner = await user_factory(user_id=settings.owner_id, credits="1000")
+    from app.services.settings_service import set_value
+    await set_value(session, f'display_currency:{owner.telegram_id}', 'STAR')
     await link_private_account(session, owner.telegram_id)
     choices = await group_duel._available_models(session, owner, settings)
     assert len(choices) >= 2
@@ -57,6 +59,7 @@ async def test_two_models_dialogue_billed_per_turn_without_private_history(sessi
     assert first.display_name in summary and second.display_name in summary
     assert "1. " in summary and "2. " in summary and "Общее время" in summary
     assert f"{sum(row.credits for row in stats):g} NC" in summary
+    assert summary.count('⭐') == 3  # две реплики и итог в валюте автора
     assert not any(text.startswith(("💳", "🗣 Реплика", "✅ Запрос завершён")) for text in calls)
     assert await state.get_state() is None
 

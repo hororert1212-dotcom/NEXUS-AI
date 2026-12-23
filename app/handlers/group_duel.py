@@ -21,6 +21,7 @@ from app.config import Settings
 from app.database.models import AIModel, GroupAccountLink, GroupPreferences, GroupSettings, Provider, User
 from app.handlers.groups import _group_lock
 from app.services import chat_service, group_memory, group_requests
+from app.services.display_currency import format_charge
 from app.services.limits import effective_plan
 from app.utils.text import split_message
 from app.utils.group_menu import show_menu
@@ -440,7 +441,8 @@ async def _run_dialogue(message: Message, session, state: FSMContext, user: User
             completed += 1
             speaker_id, speaker_name = selected.id, selected.display_name
             estimate_note = " (оценка)" if outcome.warnings else ""
-            turn_summary.append(f"{index + 1}. {speaker_name} · {duration:.1f} с · −{outcome.credits_spent:g} NC{estimate_note}")
+            cost = await format_charge(session, user.telegram_id, outcome.credits_spent)
+            turn_summary.append(f"{index + 1}. {speaker_name} · {duration:.1f} с · {cost}{estimate_note}")
             transcript.append((speaker_id, speaker_name, outcome.text[:4000]))
             # Подпись модели входит в сообщение ответа, а не создаёт отдельную служебную реплику.
             for part in split_message(f"🤖 {speaker_name}\n\n{outcome.text}"):
@@ -462,7 +464,8 @@ async def _run_dialogue(message: Message, session, state: FSMContext, user: User
             summary.append(f"⏹ Причина остановки: {stop_reason}")
         if turn_summary:
             summary.append("\n" + "\n".join(turn_summary))
-        summary.append(f"\n🪙 Всего списано: {total:g} NC ({payer_label}).")
+        total_cost = await format_charge(session, user.telegram_id, total)
+        summary.append(f"\n🪙 Всего списано: {total_cost} ({payer_label}).")
         summary.append(f"⏱ Общее время: {time.monotonic() - started_at:.1f} с.")
         if stop_reason:
             summary.append("ℹ️ Провайдер может учесть работу по незавершённому запросу, даже если резерв возвращён.")

@@ -145,7 +145,8 @@ async def test_group_message_uses_group_history_not_personal(session, user_facto
     assert prompt_messages[-1].content == "вопрос"
     assert user.active_dialog_id == personal_id
     assert message.answer.await_count >= 2
-    assert "NC (автор)" in message.answer.await_args.args[0]
+    assert "NC) (автор)" in message.answer.await_args.args[0]
+    assert "₽" in message.answer.await_args.args[0]
 
 
 async def test_group_does_not_process_unaddressed_message(session, user_factory, settings, fake_provider):

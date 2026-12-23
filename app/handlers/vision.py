@@ -19,6 +19,7 @@ from app.states import PhotoAskStates
 from app.utils.files import FileTooLarge, image_to_base64
 from app.utils.text import split_message
 from app.services.message_cleanup import preserve_ai_response
+from app.services.display_currency import format_charge
 from app.utils.request_progress import run_with_progress
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -100,6 +101,7 @@ async def _run_vision(
             session, user, settings, image_b64=item["b64"], mime=item["mime"],
             prompt=prompt, on_reserved=on_reserved,
         ),
+        format_charge=lambda amount: format_charge(session, user.telegram_id, amount),
     )
     if not outcome.ok:
         await target.answer(outcome.user_error or "Ошибка анализа.")
@@ -109,7 +111,7 @@ async def _run_vision(
             await target.answer(part)
     footer = f"🤖 {outcome.model.display_name if outcome.model else '—'}"
     if outcome.credits_spent > 0:
-        footer += f" · −{outcome.credits_spent:g} NC"
+        footer += f" · {await format_charge(session, user.telegram_id, outcome.credits_spent)}"
     if outcome.warnings:
         footer += "\nℹ️ " + "; ".join(outcome.warnings)
     await target.answer(footer, reply_markup=photo_actions_kb())

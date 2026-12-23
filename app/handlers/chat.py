@@ -22,6 +22,7 @@ from app.services import chat_service
 from app.states import ModelSearchStates
 from app.utils.text import split_message
 from app.services.message_cleanup import preserve_ai_response
+from app.services.display_currency import format_charge as format_display_charge
 from app.utils.request_progress import STREAM_PART_LIMIT, run_with_progress
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -50,6 +51,7 @@ async def _send_ai_answer(
     message: Message,
     outcome: chat_service.ChatOutcome,
     user: User,
+    session=None,
 ) -> None:
     """Отправляет ответ ИИ (с разбиением) и футер со статусом."""
     if not outcome.ok:
@@ -62,7 +64,9 @@ async def _send_ai_answer(
             await message.answer(part, parse_mode=None)
 
     footer = f"🤖 {outcome.model.display_name if outcome.model else '—'}"
-    footer += f" · −{outcome.credits_spent:g} NC"
+    from app.services.display_currency import format_charge
+    cost = await format_charge(session, user.telegram_id, outcome.credits_spent) if session is not None else f"−{outcome.credits_spent:g} NC"
+    footer += f" · {cost}"
     if outcome.latency_ms:
         footer += f" · {outcome.latency_ms / 1000:.1f} c"
     if outcome.warnings:
@@ -216,8 +220,9 @@ async def handle_text_message(
             max_tokens=max_tokens, on_reserved=on_reserved, on_delta=on_delta, on_estimate=on_estimate,
         ),
         streaming=True,
+        format_charge=lambda amount: format_display_charge(session, user.telegram_id, amount),
     )
-    await _send_ai_answer(message, outcome, user)
+    await _send_ai_answer(message, outcome, user, session)
 
 
 async def _current_model(session: "AsyncSession", user: User) -> str | None:
@@ -602,6 +607,7 @@ async def cb_regen(
             on_reserved=on_reserved, on_delta=on_delta, on_estimate=on_estimate,
         ),
         streaming=True,
+        format_charge=lambda amount: format_display_charge(session, user.telegram_id, amount),
     )
     if not outcome.ok:
         await callback.message.answer(outcome.user_error or "Ошибка.")
@@ -610,7 +616,8 @@ async def cb_regen(
     for part in parts[1:] if outcome.first_part_delivered else parts:
         with preserve_ai_response():
             await callback.message.answer(part, parse_mode=None)
-    footer = f"🤖 {outcome.model.display_name if outcome.model else '—'} · 🔁 · −{outcome.credits_spent:g} NC"
+    cost = await format_display_charge(session, user.telegram_id, outcome.credits_spent)
+    footer = f"🤖 {outcome.model.display_name if outcome.model else '—'} · 🔁 · {cost}"
     if outcome.latency_ms:
         footer += f" · {outcome.latency_ms / 1000:.1f} c"
     if outcome.warnings:

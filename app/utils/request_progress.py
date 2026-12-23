@@ -25,7 +25,7 @@ STREAM_PART_LIMIT = 1500  # оставляем запас для эмодзи и
 async def run_with_progress(
     target: "Message",
     operation: Callable[..., Awaitable["ChatOutcome"]],
-    *, streaming: bool = False,
+    *, streaming: bool = False, format_charge=None,
 ) -> "ChatOutcome":
     """Время обновляется периодически; резерв не является фактическим расходом."""
     started = time.monotonic()
@@ -125,7 +125,13 @@ async def run_with_progress(
                 outcome.first_part_delivered = await safe_edit(parts[0])
         if not outcome.first_part_delivered:
             suffix = "\nℹ️ Расход рассчитан приблизительно." if outcome.warnings else ""
-            await safe_edit(f"✅ Запрос завершён\nВремя: {elapsed()} сек.\nСписано: {outcome.credits_spent:g} NC{suffix}")
+            cost = f"{outcome.credits_spent:g} NC"
+            if format_charge is not None:
+                try:
+                    cost = await format_charge(outcome.credits_spent)
+                except Exception:
+                    logger.warning("Не удалось отобразить эквивалент списания")
+            await safe_edit(f"✅ Запрос завершён\nВремя: {elapsed()} сек.\nСписано: {cost}{suffix}")
     else:
         await safe_edit(f"⚠️ Запрос не выполнен\nВремя: {elapsed()} сек.\nПодробности — в следующем сообщении.")
     return outcome

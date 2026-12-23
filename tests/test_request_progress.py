@@ -174,3 +174,15 @@ async def test_stream_progress_is_preserved_in_private_cleanup_queue(db):
     assert outcome.first_part_delivered
     entry = service.queue.get_nowait()
     assert entry[3] == 42 and entry[5] is None
+
+
+async def test_final_progress_uses_charge_formatter_and_preserves_result():
+    status = SimpleNamespace(edit_text=AsyncMock())
+    target = SimpleNamespace(answer=AsyncMock(return_value=status))
+    async def operation(notify):
+        return ChatOutcome(ok=True, text='ответ', credits_spent=Decimal('3000'))
+    formatter = AsyncMock(return_value='≈ −1.49 ₽ (−3000 NC)')
+    outcome = await request_progress.run_with_progress(target, operation, format_charge=formatter)
+    formatter.assert_awaited_once_with(Decimal('3000'))
+    assert 'Списано: ≈ −1.49 ₽ (−3000 NC)' in status.edit_text.await_args.args[0]
+    assert outcome.credits_spent == Decimal('3000')

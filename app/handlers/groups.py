@@ -17,6 +17,7 @@ from sqlalchemy import select, update
 from app.config import Settings
 from app.database.models import AIModel, Dialog, GroupAccountLink, GroupDialog, GroupModelSetting, GroupPreferences, GroupSettings, Provider, User
 from app.services import chat_service, group_requests, group_memory
+from app.services.display_currency import format_charge
 from app.utils.request_progress import STREAM_PART_LIMIT, run_with_progress
 from app.utils.text import split_message
 from app.utils.group_menu import show_menu
@@ -305,6 +306,7 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
                     cancel_event=cancel_event,
                 ),
                 streaming=True,
+                format_charge=lambda amount: format_charge(session, user.telegram_id, amount),
             )
             if not outcome.ok:
                 await message.answer(outcome.user_error or "Ошибка запроса.")
@@ -321,7 +323,8 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
             for part in parts[1:] if outcome.first_part_delivered else parts:
                 await message.answer(part, parse_mode=None)
             who = "владелец" if payer != user.telegram_id else "автор"
-            footer = f"🤖 {outcome.model.display_name if outcome.model else '—'} · −{outcome.credits_spent:g} NC ({who})"
+            cost = await format_charge(session, user.telegram_id, outcome.credits_spent)
+            footer = f"🤖 {outcome.model.display_name if outcome.model else '—'} · {cost} ({who})"
             if outcome.latency_ms:
                 footer += f" · {outcome.latency_ms / 1000:.1f} с"
             if outcome.warnings:
