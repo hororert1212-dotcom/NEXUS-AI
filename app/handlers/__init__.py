@@ -11,6 +11,7 @@ def setup_routers() -> Router:
         groups,
         group_duel,
         group_preferences,
+        image_generation,
         media,
         payments,
         profile,
@@ -45,6 +46,7 @@ def setup_routers() -> Router:
     root.include_router(groups.router)        # изоляция групп до личных хендлеров
     root.include_router(payments.router)      # платежи, pre_checkout
     root.include_router(start.router)         # /start, меню
+    root.include_router(image_generation.router)  # ручная бета генерации изображений
     root.include_router(chat.router)          # AI-чат
     root.include_router(vision.router)        # фото
     root.include_router(documents.router)     # документы

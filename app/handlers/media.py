@@ -84,6 +84,12 @@ def _make_handler(key: str):
                     'en': '🎙 <b>Speech recognition</b>\n\nLocal transcription can be configured on the owner’s computer using whisper.cpp and FFmpeg, but it is not configured now. Speech generation is not connected yet. No NC are charged.',
                     'kk': '🎙 <b>Сөйлеуді тану</b>\n\nЖергілікті тануды иесінің компьютерінде whisper.cpp және FFmpeg арқылы баптауға болады, бірақ қазір бапталмаған. Дыбыстау әлі қосылмаған. NC алынбайды.',
                 }[lang]
+        if key == 'm:gen_photo':
+            from app.core.permissions import is_owner
+            if settings is not None and is_owner(user, settings):
+                text += ('\n\n🧪 Бета только для владельца в личном чате: '
+                         '<code>/image описание изображения</code>. Один запрос платный, перед отправкой нужно подтверждение. '
+                         'Список заданий: /image_jobs. Работа с Polza ещё не проверена на реальном запросе.')
         markup = voice_feature_kb(lang) if key == 'm:voice' else planned_feature_kb(lang)
         try:
             await callback.message.edit_text(text, reply_markup=markup, parse_mode='HTML')

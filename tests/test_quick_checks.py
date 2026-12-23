@@ -26,7 +26,7 @@ async def test_sections_are_separate_and_make_no_model_call(session, user_factor
         cb = callback('qc:section:' + name)
         await qc.section(cb, user, settings)
         text = cb.message.edit_text.await_args.args[0]
-        assert 'не подключ' in text and 'не проверка генерации' in text
+        assert ('не подключ' in text or 'экспериментальная' in text) and 'не проверка генерации' in text
     call.assert_not_awaited()
 
 
