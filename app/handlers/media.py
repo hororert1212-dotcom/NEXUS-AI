@@ -95,7 +95,7 @@ def _make_handler(key: str):
             owner_private = settings is not None and callback.message.chat.type == 'private' and is_owner(user, settings)
             if owner_private:
                 text = {
-                    'ru': '🎨 <b>Изображения · бета</b>\n\nСоздайте изображение через Polza: выберите модель, проверьте резерв и подтвердите один платный запрос. Готовое изображение придёт в чат. Результаты и резервы доступны в заданиях.\n\nНеоднозначные расходы требуют сверки; повторная генерация автоматически не запускается.',
+                    'ru': '🎨 <b>Изображения · бета</b>\n\nДоступны Z-Image (рекомендуется и выбрана по умолчанию) и Seedream 4. Создайте изображение через Polza: проверьте резерв и подтвердите один платный запрос. Готовое изображение придёт в чат. Результаты и резервы доступны в заданиях.\n\nНеоднозначные расходы требуют сверки; повторная генерация автоматически не запускается.',
                     'en': '🎨 <b>Images · beta</b>\n\nCreate an image with Polza: choose a model, review the reserve, and confirm one paid request. Check results and reserves in jobs. Uncertain charges require review; generation is never retried automatically.',
                     'kk': '🎨 <b>Суреттер · бета</b>\n\nPolza арқылы сурет жасаңыз: модельді таңдап, резервті тексеріп, бір ақылы сұрауды растаңыз. Нәтижелер мен резервтер тапсырмаларда. Белгісіз шығындар тексеріледі; автоматты қайталау жоқ.',
                 }[lang]

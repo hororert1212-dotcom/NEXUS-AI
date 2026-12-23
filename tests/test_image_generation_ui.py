@@ -182,13 +182,13 @@ async def test_choose_each_model_with_separate_confirmation_and_no_substitution(
     await ui.image_command(message, session, user, None)
     markup = message.answer.await_args.kwargs['reply_markup']
     buttons = [button for row in markup.inline_keyboard for button in row]
-    assert 'FLUX' in buttons[0].text and 'меньше резерв' in buttons[0].text
-    assert 'Z-Image' in buttons[1].text and 'Seedream' in buttons[2].text
+    assert buttons[0].text.startswith('▶️ Подтвердить')
+    assert 'Seedream' in buttons[1].text
+    assert all('FLUX' not in button.text for button in buttons)
     text = message.answer.await_args.args[0]
     assert '3162.651 NC' in text and '6777.109 NC' in text
     token = ui._pending[user.telegram_id][0]
-    initial = cb('ig:start:' + token)
-    await ui.image_start(initial, session, user, None)
+    assert ui._pending[user.telegram_id][3] == 'z'
     start.assert_not_awaited()
     selected = cb('ig:model:' + token + ':seed')
     await ui.image_model(selected, session, user, None)
@@ -204,63 +204,42 @@ async def test_choose_each_model_with_separate_confirmation_and_no_substitution(
     assert start.await_args.kwargs['model_key'] == 'seed'
 
 
-async def test_full_catalog_pagination_selection_and_one_shot_quote(monkeypatch):
-    from decimal import Decimal
-    from app.services import display_currency
+async def test_legacy_catalog_and_flux_cannot_start(monkeypatch):
     user = SimpleNamespace(telegram_id=32)
     monkeypatch.setattr(ui, '_owner_private', lambda *_: True)
-    monkeypatch.setattr(display_currency, 'format_balance', AsyncMock(side_effect=lambda s, u, amount: f'{amount} NC'))
-    session = SimpleNamespace(get=AsyncMock(return_value=None))
-    message = SimpleNamespace(text='/image кот', answer=AsyncMock())
-    await ui.image_command(message, session, user, None)
-    token = ui._pending[user.telegram_id][0]
-    quote = ui.polza_image.ImageModel('fake/new-model', 'New model', 'testprovider', Decimal('2'), dynamic=True)
-    entries = [ui.polza_image.CatalogEntry(f'fake/model-{i}', f'Model {i}', Decimal(i+1), False,
-                                           quote if i == 7 else None) for i in range(8)]
-    fetch = AsyncMock(return_value=entries)
-    monkeypatch.setattr(ui.polza_image, 'fetch_image_catalog', fetch)
-    catalog = cb(f'ig:catalog:{token}:0')
-    catalog.message.edit_text = AsyncMock()
-    await ui.image_catalog(catalog, session, user, None)
-    assert 'всего 8' in catalog.message.edit_text.await_args.args[0]
-    assert 'пока не подключена' in catalog.message.edit_text.await_args.args[0]
-    next_page = cb(f'ig:catalog:{token}:1')
-    next_page.message.edit_text = AsyncMock()
-    await ui.image_catalog(next_page, session, user, None)
-    fetch.assert_awaited_once()
-    assert 'Model 7' in next_page.message.edit_text.await_args.args[0]
-    unavailable = cb(f'ig:unavailable:{token}:0')
-    await ui.image_catalog_pick(unavailable, session, user, None)
-    assert unavailable.answer.await_args.kwargs['show_alert']
-    pick = cb(f'ig:pick:{token}:7')
-    await ui.image_catalog_pick(pick, session, user, None)
-    confirm_token = ui._pending[user.telegram_id][0]
-    assert confirm_token != token
-    start = AsyncMock(return_value=('processing', None))
+    start = AsyncMock()
     monkeypatch.setattr(ui.polza_image, 'start', start)
-    monkeypatch.setattr(ui, 'start_tracking', lambda *args: None)
-    await ui.image_start(cb('ig:start:' + confirm_token), session, user, None)
-    start.assert_awaited_once()
-    assert start.await_args.kwargs['quoted_model'] is quote
-    await ui.image_start(cb('ig:start:' + confirm_token), session, user, None)
-    start.assert_awaited_once()
+    token = 'abcdefghijklmnop'
+    for action in ('catalog', 'pick', 'unavailable'):
+        callback = cb(f'ig:{action}:{token}:0')
+        await ui.image_catalog_disabled(callback)
+        assert callback.answer.await_args.kwargs['show_alert']
+    ui._pending[user.telegram_id] = (token, 999999999999, 'кот', 'flux')
+    callback = cb('ig:start:' + token)
+    await ui.image_start(callback, None, user, None)
+    start.assert_not_awaited()
+    ui._pending.pop(user.telegram_id, None)
 
 
-async def test_catalog_fetch_error_does_not_start_paid_request(monkeypatch):
+async def test_default_z_one_confirmation(monkeypatch):
     from app.services import display_currency
     user = SimpleNamespace(telegram_id=33)
     monkeypatch.setattr(ui, '_owner_private', lambda *_: True)
     monkeypatch.setattr(display_currency, 'format_balance', AsyncMock(return_value='1 NC'))
-    session = SimpleNamespace()
-    await ui.image_command(SimpleNamespace(text='/image кот', answer=AsyncMock()), session, user, None)
-    token = ui._pending[user.telegram_id][0]
-    monkeypatch.setattr(ui.polza_image, 'fetch_image_catalog', AsyncMock(side_effect=ui.polza_image.ImageError('Ошибка')))
-    start = AsyncMock()
+    session = SimpleNamespace(get=AsyncMock(return_value=None))
+    message = SimpleNamespace(text='/image кот', answer=AsyncMock())
+    await ui.image_command(message, session, user, None)
+    assert 'Z-Image' in message.answer.await_args.args[0]
+    assert 'по умолчанию' in message.answer.await_args.args[0]
+    start = AsyncMock(return_value=('processing', None))
     monkeypatch.setattr(ui.polza_image, 'start', start)
-    callback = cb(f'ig:catalog:{token}:0')
-    await ui.image_catalog(callback, session, user, None)
-    assert 'Ошибка' in callback.message.answer.await_args.args[0]
-    start.assert_not_awaited()
+    monkeypatch.setattr(ui, 'start_tracking', lambda *args: None)
+    token = ui._pending[user.telegram_id][0]
+    callback = cb('ig:start:' + token)
+    await ui.image_start(callback, session, user, None)
+    await ui.image_start(callback, session, user, None)
+    start.assert_awaited_once()
+    assert start.await_args.kwargs['model_key'] == 'z'
 
 
 async def test_owner_confirms_reconciliation_once(session, user_factory, settings, monkeypatch):
@@ -431,7 +410,7 @@ async def test_image_prompt_menu_does_not_send_paid_request(session, user_factor
     state.clear.assert_awaited_once()
     bot.edit_message_text.assert_awaited_once()
     assert bot.edit_message_text.await_args.kwargs['message_id'] == 99
-    assert 'Выберите модель' in bot.edit_message_text.await_args.kwargs['text']
+    assert 'Z-Image' in bot.edit_message_text.await_args.kwargs['text']
     start.assert_not_awaited()
     assert ui._pending[user.telegram_id][2] == 'яркий кот'
 

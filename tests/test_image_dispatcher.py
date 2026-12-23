@@ -75,7 +75,7 @@ def test_image_buttons_dispatch_through_real_router(tmp_path):
             msg = Message(message_id=101, date=datetime.now(timezone.utc), chat=Chat(id=author.id, type='private'), from_user=author, text='кот')
             await dp.feed_update(bot, Update(update_id=13, message=msg), settings=settings)
             first = bot.session.messages[-1]
-            assert 'Выберите модель' in first.text
+            assert 'Z-Image' in first.text and 'по умолчанию' in first.text
             async with create_session() as session:
                 owner = await session.get(DBUser, author.id)
                 owner.credits = Decimal('10000')
@@ -89,22 +89,12 @@ def test_image_buttons_dispatch_through_real_router(tmp_path):
             async def fake_json(client, method, url, **kwargs):
                 requests.append(method)
                 if method == 'GET':
-                    return {'id': polza_image.MODELS['flux'].slug, 'type': 'image', 'providers': [{'name': 'mie',
-                        'pricing': {'currency': 'RUB', 'unitParam': 'max_images', 'tiers': [
-                            {'conditions': [], 'cost_rub': '4.875'},
-                            {'conditions': ['image_resolution=1K'], 'cost_rub': '1.2'},
-                            {'conditions': ['image_resolution=2K'], 'cost_rub': '1.875'},
-                            {'conditions': ['image_resolution=4K'], 'cost_rub': '4.875'}]}}]}
+                    return {'id': polza_image.MODELS['z'].slug, 'type': 'image', 'providers': [{'name': 'mie', 'pricing': {'currency': 'RUB', 'per_request': '1.40'}}]}
                 return {'id': 'gen_123', 'status': 'completed', 'data': [{'url': 'https://storage.polza.ai/test.png'}],
-                        'usage': {'cost_rub': '1.2'}}
+                        'usage': {'cost_rub': '1.4'}}
             polza_image._json = fake_json
-            model_data = first.reply_markup.inline_keyboard[0][0].callback_data
-            model_cb = CallbackQuery(id='model', from_user=author, chat_instance='private', message=first, data=model_data)
-            await dp.feed_update(bot, Update(update_id=2, callback_query=model_cb), settings=settings)
-            confirm = bot.session.messages[-1]
-            assert 'FLUX' in confirm.text, confirm.text
-            button = confirm.reply_markup.inline_keyboard[0][0].callback_data
-            click = CallbackQuery(id='confirm', from_user=author, chat_instance='private', message=confirm, data=button)
+            button = first.reply_markup.inline_keyboard[0][0].callback_data
+            click = CallbackQuery(id='confirm', from_user=author, chat_instance='private', message=first, data=button)
             await dp.feed_update(bot, Update(update_id=3, callback_query=click), settings=settings)
             print('REQUESTS:', requests)
             print('CALLBACKS:', bot.session.callbacks)

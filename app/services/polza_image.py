@@ -34,7 +34,7 @@ MODELS = {
     'z': ImageModel('tongyi-mai/z-image', 'Z-Image', 'mie', Decimal('1.40')),
     'seed': ImageModel('bytedance/seedream-4', 'Seedream 4', 'mie', Decimal('3'), '1K'),
 }
-DEFAULT_MODEL = 'flux'
+DEFAULT_MODEL = 'z'
 MAX_RESPONSE_BYTES = 8_000_000
 BASE = 'https://polza.ai/api/v1'
 
