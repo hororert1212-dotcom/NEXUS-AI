@@ -87,3 +87,36 @@ def test_confirm_restore_preserves_pre_restore_data(tmp_path, monkeypatch):
     assert read_value(db) == 'старое'
     assert read_value(old) == 'старое'
     assert any(read_value(item) == 'текущее' for item in backup.BACKUPS.glob('*.db'))
+
+
+def test_manual_backup_from_startup_menu(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup, 'ROOT', tmp_path)
+    monkeypatch.setattr(backup, 'BACKUPS', tmp_path / 'backups')
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    (tmp_path / 'data').mkdir()
+    create_db(tmp_path / 'data/nexus.db', 'data')
+    responses = iter(['с', ''])
+    monkeypatch.setattr('builtins.input', lambda _: next(responses))
+    assert backup.main() == 0
+    manual = list(backup.BACKUPS.glob('nexus_manual_*.db'))
+    assert len(manual) == 1 and read_value(manual[0]) == 'data'
+    assert len(list(backup.BACKUPS.glob('nexus_auto_*.db'))) == 1
+
+
+def test_manual_backup_from_separate_launcher(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup, 'ROOT', tmp_path)
+    monkeypatch.setattr(backup, 'BACKUPS', tmp_path / 'backups')
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    (tmp_path / 'data').mkdir()
+    create_db(tmp_path / 'data/nexus.db', 'data')
+    assert backup.create_manual() == 0
+    assert read_value(next(backup.BACKUPS.glob('nexus_manual_*.db'))) == 'data'
+
+
+def test_manual_backup_without_database_fails_without_creating_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup, 'ROOT', tmp_path)
+    monkeypatch.setattr(backup, 'BACKUPS', tmp_path / 'backups')
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    with pytest.raises(FileNotFoundError):
+        backup.create_manual()
+    assert not backup.BACKUPS.exists()

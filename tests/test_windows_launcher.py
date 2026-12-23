@@ -50,3 +50,11 @@ def test_startup_backup_and_optional_update_are_before_bot():
     assert script.index('git fetch --quiet') < script.index('$updateChoice = Read-Host') < script.index('git merge --ff-only')
     assert "'н', 'нет', 'n', 'no'" in script
     assert "if ($LASTEXITCODE -ne 0) { throw 'Резервное копирование" in script
+
+
+def test_manual_backup_launcher_uses_project_environment():
+    text = (ROOT / 'create-backup.bat').read_text(encoding='utf-8')
+    assert 'cd /d "%~dp0"' in text
+    assert 'scripts\\windows_backup.py" --create' in text
+    assert '.venv-win\\Scripts\\python.exe' in text
+    assert 'pause' in text

@@ -77,17 +77,25 @@ def main() -> int:
         print('ℹ️ База ещё не создана; первая копия появится при следующем запуске.')
     print('⚠ Копии содержат личные данные. Не публикуйте их; .env в них не входит.')
     copies = sorted(BACKUPS.glob('*.db'), key=lambda p: p.stat().st_mtime, reverse=True) if BACKUPS.exists() else []
-    if not copies:
-        return 0
-    print('\nЗапуск с текущей базой: Enter. Для восстановления выберите номер копии:')
-    for number, item in enumerate(copies, 1):
-        print(f'{number}. {item.name} ({item.stat().st_size} байт)')
-    choice = input('Номер копии или Enter: ').strip()
-    if not choice:
-        return 0
-    if not choice.isdigit() or not 1 <= int(choice) <= len(copies):
-        raise ValueError('Неверный номер копии. Запуск отменён, база не изменена.')
-    selected = copies[int(choice) - 1]
+    while True:
+        print('\nEnter — запуск; С — создать копию вручную; номер — восстановить копию:')
+        for number, item in enumerate(copies, 1):
+            print(f'{number}. {item.name} ({item.stat().st_size} байт)')
+        choice = input('Ваш выбор: ').strip()
+        if not choice:
+            return 0
+        if choice.lower() in ('с', 'c'):
+            if not db.is_file():
+                print('ℹ️ База ещё не создана. Запустите бота хотя бы один раз.')
+                continue
+            print('✅ Копия по вашему запросу:', snapshot(db, 'manual'))
+            copies = sorted(BACKUPS.glob('*.db'), key=lambda p: p.stat().st_mtime, reverse=True)
+            continue
+        if not choice.isdigit() or not 1 <= int(choice) <= len(copies):
+            print('Неверный выбор. Введите С, номер копии или нажмите Enter.')
+            continue
+        selected = copies[int(choice) - 1]
+        break
     print(f'⚠ Будет заменена текущая база данными из {selected.name}. Версия кода не меняется.')
     print('Остановите все другие копии бота и программы, работающие с этой базой!')
     if input('Введите ВОССТАНОВИТЬ для подтверждения: ').strip() != 'ВОССТАНОВИТЬ':
@@ -98,8 +106,21 @@ def main() -> int:
     return 0
 
 
+def create_manual() -> int:
+    db = database_path()
+    if not db.is_file():
+        raise FileNotFoundError('База ещё не создана. Сначала запустите бота хотя бы один раз.')
+    print('✅ Копия по вашему запросу:', snapshot(db, 'manual'))
+    print('⚠ База содержит личные данные. Не публикуйте копию; .env в неё не входит.')
+    return 0
+
+
 if __name__ == '__main__':
     try:
+        if len(sys.argv) == 2 and sys.argv[1] == '--create':
+            sys.exit(create_manual())
+        if len(sys.argv) != 1:
+            raise ValueError('Неизвестный аргумент запуска.')
         sys.exit(main())
     except Exception as exc:
         print(f'❌ Ошибка резервного копирования или восстановления: {exc}', file=sys.stderr)
