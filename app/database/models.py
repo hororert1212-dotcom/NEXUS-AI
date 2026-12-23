@@ -330,6 +330,23 @@ class CreditTransaction(Base):
     )
 
 
+class MediaBillingJob(Base):
+    """Долговечный резерв медиаоперации без хранения запроса или результата."""
+
+    __tablename__ = "media_billing_jobs"
+    __table_args__ = (Index("ix_media_billing_jobs_user_created", "user_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.telegram_id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    reserved_nc: Mapped[Decimal] = mapped_column(Numeric(20, 3), nullable=False)
+    actual_nc: Mapped[Optional[Decimal]] = mapped_column(Numeric(20, 3), nullable=True)
+    provider_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class WelcomeBonusGrant(Base):
     """Отметка об однократном приветственном начислении."""
 

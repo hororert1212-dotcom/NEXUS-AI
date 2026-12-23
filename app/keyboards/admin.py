@@ -18,6 +18,7 @@ def dashboard_kb() -> InlineKeyboardMarkup:
     b.button(text="📢 Рассылки и поддержка", callback_data="a:comm")
     b.button(text="⚙️ Настройки системы", callback_data="a:settings")
     b.button(text="🩺 Проверить системы и обновить реестры", callback_data="a:system_check")
+    b.button(text="🔎 Быстрая проверка по отдельности", callback_data="qc:menu")
     b.button(text="⚡ Проверить топ-20 ИИ Polza", callback_data="a:model_check")
     b.button(text="👤 Пользовательский режим", callback_data="a:exit")
     b.adjust(1)
@@ -387,4 +388,18 @@ def promo_card_kb(promo_id: int, enabled: bool) -> InlineKeyboardMarkup:
     b.button(text="🗑 Удалить", callback_data=f"a:promo:{promo_id}:del")
     b.button(text="⬅️ К списку", callback_data="a:promo")
     b.adjust(1, 1, 1)
+    return b.as_markup()
+
+
+def quick_checks_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for text, data in (
+        ('🤖 Отдельная текстовая ИИ-модель', 'qc:models:0'),
+        ('🎨 Изображения', 'qc:section:image'), ('🎬 Видео', 'qc:section:video'),
+        ('🎵 Музыка', 'qc:section:music'), ('🔊 Звуки', 'qc:section:sounds'),
+        ('🧊 3D', 'qc:section:model3d'), ('🎙 Голос', 'qc:section:voice'),
+        ('⬅️ К панели', 'a:dash'),
+    ):
+        b.button(text=text, callback_data=data)
+    b.adjust(1)
     return b.as_markup()

@@ -29,6 +29,7 @@ def setup_routers() -> Router:
         limits,
         monitoring,
         providers,
+        quick_checks,
         promos,
         requests as admin_requests,
         settings as admin_settings,
@@ -56,6 +57,7 @@ def setup_routers() -> Router:
     root.include_router(user_settings.router) # настройки пользователя
     # Администрирование
     root.include_router(dashboard.router)
+    root.include_router(quick_checks.router)
     root.include_router(monitoring.router)
     root.include_router(users.router)
     root.include_router(admin_subs.router)
