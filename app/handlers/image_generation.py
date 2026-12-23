@@ -111,7 +111,8 @@ async def _confirm_model(callback, session, user, pending, model, model_key):
         'Описание будет отправлено в Polza и её поставщику. '
         f'Резерв: {escape(reserve)}. Перед отправкой проверяется актуальный тариф выбранной модели. '
         'Автоматических повторов генерации нет. При обрыве или неизвестной стоимости резерв останется до ручной сверки. '
-        'Стоимость у провайдера может отличаться; подтверждение действует до истечения срока выбора.',
+        'Стоимость у провайдера может отличаться; подтверждение действует до истечения срока выбора.\n\n'
+        '<b>Чтобы начать, нажмите кнопку «▶️ Подтвердить одно изображение» под этим сообщением.</b> Пока вы её не нажали, генерация не отправлена.',
         reply_markup=b.as_markup(), parse_mode='HTML')
 
 
@@ -231,25 +232,70 @@ async def image_start(callback: CallbackQuery, session, user, settings):
     if lock.locked():
         await callback.answer('Предыдущий запрос ещё отправляется.', show_alert=True)
         return
-    _pending.pop(user.telegram_id, None)
-    _selected.pop(user.telegram_id, None)
-    job_id = secrets.token_hex(16)
-    await callback.answer('Отправляю одно задание…')
     async with lock:
+        _pending.pop(user.telegram_id, None)
+        _selected.pop(user.telegram_id, None)
+        job_id = secrets.token_hex(16)
+        try:
+            await callback.answer('Проверяю цену, баланс и лимит…')
+        except Exception:
+            # Если Telegram не подтвердил нажатие, платный запрос не запускаем.
+            try:
+                await callback.message.answer('Не удалось подтвердить кнопку. Генерация не отправлена. Отправьте /image заново.')
+            except Exception:
+                pass
+            return
+        try:
+            progress = await callback.message.answer(
+                '⏳ Проверяю ключ, цену, баланс и лимит. Запрос на генерацию пока не отправлен. '
+                'Это может занять до 30 секунд; повторно кнопку нажимать не нужно.')
+        except Exception:
+            # Без видимого статуса не запускаем потенциально платный запрос.
+            return
+
+        async def report(event, detail):
+            messages = {
+                'dispatching': '⏳ Резерв создан. Отправляю запрос в Polza; не нажимайте повторно. Статус также доступен через /image_jobs.',
+                'http_error': f'⚠️ Polza вернула HTTP {detail}. Результат и резерв требуют сверки; не повторяйте запрос вслепую. /image_jobs',
+                'timeout': '⚠️ Таймаут при отправке в Polza. Неизвестно, принят ли запрос; не повторяйте вслепую. /image_jobs',
+                'unknown': '⚠️ Не удалось определить результат отправки в Polza. Не повторяйте вслепую. /image_jobs',
+            }
+            if event in messages:
+                await progress.edit_text(messages[event])
+
         try:
             kwargs = {'quoted_model': selected[1]} if is_catalog else {'model_key': pending[3]}
-            status, url = await polza_image.start(session, user, settings, pending[2], job_id, **kwargs)
+            status, url = await polza_image.start(session, user, settings, pending[2], job_id, on_event=report, **kwargs)
         except polza_image.ImageError as exc:
-            await callback.message.answer(str(exc), reply_markup=result_kb(job_id))
+            try:
+                await progress.edit_text('❌ Генерация не запущена. Причина указана ниже.')
+            except Exception:
+                pass
+            await callback.message.answer(escape(str(exc)), parse_mode='HTML')
             return
         except Exception:
             await session.rollback()
-            await callback.message.answer('⚠️ Результат отправки неизвестен. Не повторяйте запрос до сверки с Polza. /image_jobs')
+            try:
+                await progress.edit_text('⚠️ Результат операции неизвестен. Не повторяйте запрос до сверки с Polza и /image_jobs.')
+            except Exception:
+                pass
+            await callback.message.answer('⚠️ Результат операции неизвестен. Не повторяйте запрос до сверки с Polza. /image_jobs')
             return
         job = await session.get(MediaBillingJob, job_id, populate_existing=True)
         if status == 'processing':
             start_tracking(callback.message.bot, callback.message.chat.id, user.telegram_id, settings, job_id)
+        try:
+            if status == 'processing':
+                await progress.edit_text('⏳ Задание принято. Ожидаю результат Polza; статус доступен в /image_jobs.')
+            elif status == 'review':
+                # Сохраняем сообщение с причиной HTTP/таймаута, если оно было показано.
+                pass
+            else:
+                await progress.edit_text('✅ Ответ Polza получен. Результат и расчёт ниже.')
+        except Exception:
+            pass
         await show_result(callback.message, session, user.telegram_id, job_id, status, url, job)
+
 
 
 async def show_result(message, session, user_id, job_id, status, url, job=None):

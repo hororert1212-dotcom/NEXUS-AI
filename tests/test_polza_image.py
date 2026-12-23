@@ -362,3 +362,54 @@ def test_starting_price_does_not_hide_extra_charges():
     item['providers'][0]['pricing']['prompt_per_million'] = '1'
     entry = image.parse_image_catalog({'data': [item]})[0]
     assert entry.starting_rub is None and entry.model is None
+
+
+async def test_preflight_http_error_is_reported_without_post(session, user_factory, settings, monkeypatch):
+    user = await prepare(session, user_factory, settings)
+    requests = []
+    def handler(request):
+        requests.append(request.method)
+        return httpx.Response(401, json={'error': 'private details must not be exposed'})
+    use_transport(monkeypatch, handler)
+    with pytest.raises(image.ImageError) as exc:
+        await image.start(session, user, settings, 'кот', '9' * 32, model_key='z')
+    assert 'HTTP 401' in str(exc.value) and 'не отправлена' in str(exc.value)
+    assert 'private details' not in str(exc.value)
+    assert requests == ['GET'] and await session.get(MediaBillingJob, '9' * 32) is None
+
+
+async def test_post_http_error_is_not_retried_and_reports_safe_code(session, user_factory, settings, monkeypatch):
+    from unittest.mock import AsyncMock
+    user = await prepare(session, user_factory, settings)
+    methods = []
+    def handler(request):
+        methods.append(request.method)
+        if request.method == 'GET':
+            return httpx.Response(200, json=z_catalog())
+        return httpx.Response(402, json={'error': 'private details must not be exposed'})
+    use_transport(monkeypatch, handler)
+    event = AsyncMock()
+    status, _ = await image.start(session, user, settings, 'кот', 'a' * 32, model_key='z', on_event=event)
+    assert status == 'review' and methods == ['GET', 'POST']
+    assert [call.args for call in event.await_args_list] == [('dispatching', None), ('http_error', 402)]
+    job = await session.get(MediaBillingJob, 'a' * 32, populate_existing=True)
+    assert job.status == 'review'
+
+
+async def test_insufficient_credits_does_not_send_post_or_consume_quota(session, user_factory, settings, monkeypatch):
+    user = await prepare(session, user_factory, settings)
+    user.credits = Decimal('1')
+    user_id = user.telegram_id
+    await session.commit()
+    methods = []
+    def handler(request):
+        methods.append(request.method)
+        return httpx.Response(200, json=z_catalog())
+    use_transport(monkeypatch, handler)
+    with pytest.raises(image.ImageError, match='Недостаточно NC'):
+        await image.start(session, user, settings, 'кот', 'b' * 32, model_key='z')
+    assert methods == ['GET']
+    assert await session.get(MediaBillingJob, 'b' * 32) is None
+    from app.database.models import LimitPeriod
+    period = (await session.execute(select(LimitPeriod).where(LimitPeriod.user_id == user_id))).scalar_one_or_none()
+    assert period is None or period.image_gen_used == 0

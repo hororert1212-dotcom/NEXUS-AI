@@ -316,7 +316,18 @@ async def get_key(session, settings):
     return key
 
 
-async def start(session, user, settings, prompt, job_id, model_key=DEFAULT_MODEL, quoted_model=None):
+async def _notify_event(callback, event, detail):
+    """Уведомление не должно ломать учёт и вызывать повтор платного POST."""
+    if callback is None:
+        return
+    import asyncio
+    try:
+        await asyncio.wait_for(callback(event, detail), timeout=3)
+    except Exception:
+        pass
+
+
+async def start(session, user, settings, prompt, job_id, model_key=DEFAULT_MODEL, quoted_model=None, on_event=None):
     """Возвращает (статус, URL); все ошибки после отправки требуют сверки."""
     model = quoted_model if isinstance(quoted_model, ImageModel) else MODELS.get(model_key) if isinstance(model_key, str) else None
     if model is None:
@@ -329,8 +340,21 @@ async def start(session, user, settings, prompt, job_id, model_key=DEFAULT_MODEL
         try:
             catalog = await _json(client, 'GET', BASE + '/models/' + model.slug, headers=headers)
             validate_catalog(catalog, model)
-        except (httpx.HTTPError, ImageError):
-            raise ImageError('Не удалось подтвердить модель и цену в каталоге Polza. Запрос не отправлен.') from None
+        except httpx.TimeoutException:
+            raise ImageError('Polza не ответила на проверку цены. Генерация не отправлена; NC не списаны.') from None
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            if code in (401, 403):
+                reason = 'Polza отклонила доступ к каталогу (HTTP ' + str(code) + '). Проверьте подключение и права ключа в админ-панели.'
+            elif code == 429:
+                reason = 'Polza ограничила частоту проверки каталога (HTTP 429).'
+            else:
+                reason = 'Каталог Polza ответил HTTP ' + str(code) + '.'
+            raise ImageError(reason + ' Генерация не отправлена; NC не списаны.') from None
+        except httpx.HTTPError:
+            raise ImageError('Не удалось соединиться с каталогом Polza. Генерация не отправлена; NC не списаны.') from None
+        except ImageError as exc:
+            raise ImageError('Не удалось подтвердить тариф: ' + str(exc) + ' Генерация не отправлена; NC не списаны.') from None
         try:
             await limits.reserve(session, user.telegram_id, limits.effective_plan(user, settings).value, 'image_gen')
             created = await media_billing.reserve(session, job_id=job_id, user_id=user.telegram_id, kind='image', amount=media_billing.rub_to_nc(model.max_rub))
@@ -341,10 +365,14 @@ async def start(session, user, settings, prompt, job_id, model_key=DEFAULT_MODEL
                 await session.rollback()
                 raise ImageError('Запрос уже был запущен.')
             await session.commit()
-        except (limits.LimitExceeded, credits.InsufficientCredits):
+        except limits.LimitExceeded:
             await session.rollback()
-            raise ImageError('Недостаточно NC или исчерпан лимит генерации изображений.') from None
+            raise ImageError('Лимит генерации изображений исчерпан или недоступен по тарифу. Генерация не отправлена; NC не списаны.') from None
+        except credits.InsufficientCredits:
+            await session.rollback()
+            raise ImageError('Недостаточно NC для резерва. Проверьте баланс в профиле. Генерация не отправлена; NC не списаны.') from None
         # С этого момента второй POST не выполняется даже при таймауте/перезапуске.
+        await _notify_event(on_event, 'dispatching', None)
         try:
             inputs = {'prompt': prompt.strip(), 'aspect_ratio': '1:1', 'max_images': 1}
             if model.image_resolution is not None:
@@ -360,7 +388,13 @@ async def start(session, user, settings, prompt, job_id, model_key=DEFAULT_MODEL
                 raise ImageError('Не удалось сохранить идентификатор задания.')
             await session.commit()
             return await process_response(session, job_id, body)
-        except (httpx.HTTPError, ImageError, ValueError):
+        except (httpx.HTTPError, ImageError, ValueError) as exc:
+            if isinstance(exc, httpx.HTTPStatusError):
+                await _notify_event(on_event, 'http_error', exc.response.status_code)
+            elif isinstance(exc, httpx.TimeoutException):
+                await _notify_event(on_event, 'timeout', None)
+            else:
+                await _notify_event(on_event, 'unknown', None)
             await session.rollback()
             await media_billing.mark_review(session, job_id)
             await session.commit()
