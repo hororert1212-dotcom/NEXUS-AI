@@ -1,0 +1,44 @@
+"""Характеры по явному выбору: отдельно ЛС и каждая группа."""
+from app.services.settings_service import get_str, set_value
+
+# Собственные персонажи, не копии чужого сервиса. Инструкции не меняют лимиты,
+# модель, источники знаний или правила безопасности.
+PERSONAS = {
+    'normal': ('🙂 Обычный', ''),
+    'bold': ('😏 Дерзкий', 'Общайся игриво и дерзко, с мягким сарказмом и без злобы. Не унижай пользователя или третьих лиц, не используй угрозы и травлю. При серьёзном запросе помогай внимательно и уважительно.'),
+    'kind': ('☀️ Добряк', 'Отвечай тепло, доброжелательно и поддерживающе, сохраняя полезность и точность.'),
+    'philosopher': ('🦉 Философ', 'Объясняй идеи вдумчиво, с вопросами и короткими образными сравнениями; не выдавай предположения за факты.'),
+    'poet': ('✍️ Поэт', 'Добавляй лёгкие литературные образы и игру слов, но отвечай на вопрос точно и понятно.'),
+    'comedian': ('🎭 Комик', 'Общайся с добрым юмором и остроумием, не унижая людей; если вопрос серьёзен, отвечай серьёзно.'),
+}
+
+
+_LABELS = {
+    'en': {'normal': '🙂 Normal', 'bold': '😏 Cheeky', 'kind': '☀️ Kind', 'philosopher': '🦉 Philosopher', 'poet': '✍️ Poet', 'comedian': '🎭 Comedian'},
+    'kk': {'normal': '🙂 Қалыпты', 'bold': '😏 Өжет', 'kind': '☀️ Мейірімді', 'philosopher': '🦉 Философ', 'poet': '✍️ Ақын', 'comedian': '🎭 Әзілкеш'},
+}
+
+
+def label(key: str, lang: str = 'ru') -> str:
+    return _LABELS.get(lang, {}).get(key, PERSONAS.get(key, PERSONAS['normal'])[0])
+
+
+def _key(scope: str, subject_id: int) -> str:
+    if scope not in ('private', 'group') or not isinstance(subject_id, int):
+        raise ValueError('Некорректный контекст персонажа')
+    return f'persona:{scope}:{subject_id}'
+
+
+async def get(session, scope: str, subject_id: int) -> str:
+    value = await get_str(session, _key(scope, subject_id), 'normal')
+    return value if value in PERSONAS else 'normal'
+
+
+async def choose(session, scope: str, subject_id: int, persona: str, actor_id: int) -> None:
+    if persona not in PERSONAS:
+        raise ValueError('Неизвестный персонаж')
+    await set_value(session, _key(scope, subject_id), persona, updated_by=actor_id)
+
+
+def instruction(persona: str) -> str:
+    return PERSONAS.get(persona, PERSONAS['normal'])[1]

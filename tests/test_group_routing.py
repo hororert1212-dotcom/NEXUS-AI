@@ -92,9 +92,32 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
                 owner = await session.get(DBUser, settings.owner_id)
                 owner.credits = Decimal('1000')
                 await session.commit()
+            # Меню персонажей и доступ к кнопкам через полный dispatcher.
+            personal_open = CallbackQuery(id='persona-private', from_user=author, chat_instance='private', message=private_menu, data='p:home')
+            await dp.feed_update(bot, Update(update_id=501, callback_query=personal_open), settings=settings)
+            personal_menu = bot.session.messages[-1]
+            pick_personal = CallbackQuery(id='persona-kind', from_user=author, chat_instance='private', message=personal_menu, data='p:set:kind')
+            await dp.feed_update(bot, Update(update_id=502, callback_query=pick_personal), settings=settings)
+            settings_cmd0 = Message(message_id=201, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=author, text='/characters@TestBot')
+            await dp.feed_update(bot, Update(update_id=503, message=settings_cmd0), settings=settings)
+            persona_menu = bot.session.messages[-1]
+            stranger0 = User(id=123456, is_bot=False, first_name='Stranger')
+            denied = CallbackQuery(id='persona-denied', from_user=stranger0, chat_instance='group', message=persona_menu, data='g:persona:poet')
+            await dp.feed_update(bot, Update(update_id=504, callback_query=denied), settings=settings)
+            assert any('администратор' in (text or '') for text in bot.session.callback_answers)
+            allowed = CallbackQuery(id='persona-allowed', from_user=author, chat_instance='group', message=persona_menu, data='g:persona:poet')
+            await dp.feed_update(bot, Update(update_id=505, callback_query=allowed), settings=settings)
+            from app.services import personas
+            async with create_session() as session:
+                assert await personas.get(session, 'private', author.id) == 'kind'
+                assert await personas.get(session, 'group', -100123) == 'poet'
+                assert await personas.get(session, 'group', -100124) == 'normal'
             group = Message(message_id=2, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=author, text='/ai@TestBot привет')
             await dp.feed_update(bot, Update(update_id=2, message=group), settings=settings)
             assert len(fake.calls) == 1
+            system_texts = [m.content for m in fake.calls[0][1] if m.role == 'system']
+            assert any(personas.instruction('poet') in text for text in system_texts)
+            assert not any(personas.instruction('kind') in text for text in system_texts)
             assert 'Тестовый ответ' in bot.session.sent
             async with create_session() as session:
                 stats = (await session.execute(select(RequestStat).where(RequestStat.kind == 'group_chat'))).scalars().all()

@@ -15,6 +15,7 @@ def main_menu(user: User, settings, trial_available: bool = False, lang: str = '
     b = InlineKeyboardBuilder()
     for label, target in zip(labels, ('m:chat', 'm:generate', 'm:photo', 'm:docs', 'm:history', 'm:account', 's:buy_credits', 's:promo', 'm:support', 'm:settings')):
         b.button(text=label, callback_data=target)
+    b.button(text={'ru': '🎭 Персонажи', 'en': '🎭 Characters', 'kk': '🎭 Кейіпкерлер'}.get(lang, '🎭 Персонажи'), callback_data='p:home')
     if has_permission(user, settings, Permission.VIEW_ADMIN):
         b.button(text=labels[10], callback_data='a:dash')
     # Главный сценарий выделен, остальные кнопки сгруппированы парами.

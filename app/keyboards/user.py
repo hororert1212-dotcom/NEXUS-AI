@@ -99,7 +99,7 @@ def chat_kb(model_label: str = "AUTO", lang: str = 'ru') -> InlineKeyboardMarkup
     for text, data in [(f'🤖 {model}: {label}', 'c:models:0'), (f'➕ {new}', 'c:new'),
                        (f'📜 {dialogs}', 'c:dialogs:0'), (f'🔁 {retry}', 'c:regen'),
                        (f'📏 {length}', 'c:lenmenu'), (f'🧠 {memory}', 'c:memory'),
-                       (f'🏠 {menu}', 'm:menu')]:
+                       ({'ru': '🎭 Персонажи', 'en': '🎭 Characters', 'kk': '🎭 Кейіпкерлер'}.get(lang, '🎭 Персонажи'), 'p:home'), (f'🏠 {menu}', 'm:menu')]:
         b.button(text=text, callback_data=data)
     b.adjust(1, 2, 2, 1, 1)
     return b.as_markup()

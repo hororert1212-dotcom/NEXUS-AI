@@ -196,6 +196,12 @@ async def handle_text(
                         ChatMessage(role="user", content=text[:max_user_text])]
     else:
         messages = list(stateless_messages)
+    if kind == "chat" and dialog_override is None:
+        from app.services import personas
+        persona = await personas.get(session, 'private', user.telegram_id)
+        persona_hint = personas.instruction(persona)
+        if persona_hint:
+            system_hint = (system_hint + " " if system_hint else "") + persona_hint
     if system_hint:
         messages.insert(1 if messages and messages[0].role == "system" else 0,
                         ChatMessage(role="system", content=system_hint[:1000]))
