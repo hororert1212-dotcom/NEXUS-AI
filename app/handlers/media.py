@@ -114,19 +114,19 @@ async def check_voice_models(callback: CallbackQuery, session, user, settings) -
                'Не удалось проверить каталог Polza. Попробуйте позже.',
                'В проверенных моделях каталог не указал аудиовход.',
                'Провайдер заявляет аудиовход у следующих моделей:',
-               'Это данные каталога, не проверка реальным запросом. Передача голосовых этим моделям ещё не подключена: аудиотариф необходимо учитывать отдельно. Аудио и платные запросы не отправлялись.'),
+               'Это данные каталога, не проверка реальным запросом. Наличие аудиотарифа не означает, что итоговая стоимость проверена. Передача голосовых этим моделям ещё не подключена: нужен безопасный учёт расходов. Аудио и платные запросы не отправлялись.'),
         'en': ('🎙 <b>Audio input of models in your menu</b>',
                'No Polza models in the registry are available to your plan.',
                'Could not check the Polza catalog. Try again later.',
                'The catalog does not list audio input for the checked models.',
                'The provider advertises audio input for these models:',
-               'This is catalog metadata, not a live model test. Sending voice messages to these models is not connected yet: audio pricing needs separate handling. No audio or paid requests were sent.'),
+               'This is catalog metadata, not a live model test. A listed audio rate does not confirm the final charge. Sending voice messages to these models is not connected yet: safe accounting is required. No audio or paid requests were sent.'),
         'kk': ('🎙 <b>Мәзірдегі модельдердің аудиокірісі</b>',
                'Тарифіңізге қолжетімді Polza модельдері тізілімде жоқ.',
                'Polza каталогын тексеру мүмкін болмады. Кейін қайталаңыз.',
                'Тексерілген модельдерде каталог аудиокірісті көрсетпейді.',
                'Провайдер мына модельдерде аудиокіріс бар деп көрсетеді:',
-               'Бұл тек каталог деректері, нақты сұраумен тексерілмеген. Дауыс хабарламаларын бұл модельдерге жіберу әлі қосылмаған: аудио тарифін бөлек есептеу керек. Аудио және ақылы сұраулар жіберілмеді.'),
+               'Бұл тек каталог деректері, нақты сұраумен тексерілмеген. Аудио тарифінің болуы соңғы құн расталды дегенді білдірмейді. Дауыс хабарламаларын бұл модельдерге жіберу әлі қосылмаған: шығындарды қауіпсіз есептеу қажет. Аудио және ақылы сұраулар жіберілмеді.'),
     }
     title, no_models, unavailable, empty, found, notice = messages[lang]
     if result.reason == 'no_models':
@@ -134,7 +134,8 @@ async def check_voice_models(callback: CallbackQuery, session, user, settings) -
     elif result.reason:
         body = unavailable
     elif result.names:
-        items = [f'• {escape(name[:120])}' for name in result.names[:15]]
+        price_labels = {'ru': 'есть аудиотариф в каталоге', 'en': 'audio rate listed', 'kk': 'каталогта аудио тарифі бар'}
+        items = [f"• {escape(name[:120])}" + (f" — {price_labels[lang]}" if name in result.priced_names else '') for name in result.names[:15]]
         if len(result.names) > 15:
             items.append(f'… +{len(result.names) - 15}')
         body = found + '\n' + '\n'.join(items)

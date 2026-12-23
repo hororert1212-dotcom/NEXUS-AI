@@ -13,6 +13,7 @@ class AudioModelCheck:
     names: tuple[str, ...]
     inspected: int
     reason: str = ''
+    priced_names: tuple[str, ...] = ()
 
 
 def declares_audio_input(item: object) -> bool:
@@ -48,6 +49,19 @@ async def check(session, user, settings) -> AudioModelCheck:
         catalog = await polza_catalog.fetch_catalog(key)
     except (polza_catalog.CatalogError, ValueError):
         return AudioModelCheck((), 0, 'unavailable')
-    names = tuple(sorted((model.display_name for model, _ in pairs
-                          if declares_audio_input(catalog.get(model.slug))), key=str.casefold))
-    return AudioModelCheck(names, len(pairs))
+    from app.ai.polza_audio_pricing import parse_declared_audio_rates
+    names, priced = [], []
+    for model, _ in pairs:
+        item = catalog.get(model.slug)
+        if not declares_audio_input(item):
+            continue
+        names.append(model.display_name)
+        try:
+            parse_declared_audio_rates(item)
+            priced.append(model.display_name)
+        except polza_catalog.CatalogError:
+            pass
+    # При совпадающих названиях не приписываем цену модели с неполными данными.
+    confirmed_names = [name for name in set(priced) if priced.count(name) == names.count(name)]
+    return AudioModelCheck(tuple(sorted(names, key=str.casefold)), len(pairs),
+                           priced_names=tuple(sorted(confirmed_names, key=str.casefold)))

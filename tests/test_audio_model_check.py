@@ -84,3 +84,18 @@ async def test_screen_reports_advertised_not_active_and_escapes_name(session, us
     shown = cb.message.edit_text.await_args.args[0]
     assert 'A &lt; B' in shown and 'ещё не подключена' in shown
     assert 'платные запросы не отправлялись' in shown
+
+
+async def test_screen_distinguishes_catalog_rates_from_live_verification(session, user_factory, monkeypatch):
+    from app.handlers.media import check_voice_models
+    from app.services import audio_model_check
+    user = await user_factory(user_id=86413)
+    result = audio_model_check.AudioModelCheck(('Audio model', 'Other model'), 2, priced_names=('Audio model',))
+    monkeypatch.setattr(audio_model_check, 'check', AsyncMock(return_value=result))
+    cb = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(edit_text=AsyncMock(), answer=AsyncMock()))
+    await check_voice_models(cb, session, user, SimpleNamespace())
+    shown = cb.message.edit_text.await_args.args[0]
+    assert 'Audio model — есть аудиотариф в каталоге' in shown
+    assert 'Other model — есть аудиотариф' not in shown
+    assert 'не означает, что итоговая стоимость проверена' in shown
+    assert 'ещё не подключена' in shown
