@@ -63,7 +63,7 @@ def test_user_can_cancel_restore_and_keep_automatic_backup(tmp_path, monkeypatch
     (tmp_path / 'data').mkdir()
     db = tmp_path / 'data/nexus.db'
     create_db(db, 'current')
-    answers = iter(['1', 'нет'])
+    answers = iter(['д', '1', 'нет'])
     monkeypatch.setattr('builtins.input', lambda _: next(answers))
     assert backup.main() == 0
     assert read_value(db) == 'current'
@@ -82,6 +82,10 @@ def test_confirm_restore_preserves_pre_restore_data(tmp_path, monkeypatch):
         conn.execute("UPDATE sample SET text='текущее'")
     # Файловая система может давать снимкам одинаковое время изменения.
     def answer(prompt):
+        if prompt.startswith('Создать резервную копию'):
+            return 'н'
+        if prompt.startswith('Разрешить создание защитной копии'):
+            return 'д'
         if prompt == 'Ваш выбор: ':
             copies = sorted(backup.BACKUPS.glob('*.db'), key=lambda p: p.stat().st_mtime, reverse=True)
             return str(copies.index(old) + 1)
@@ -99,12 +103,12 @@ def test_manual_backup_from_startup_menu(tmp_path, monkeypatch):
     monkeypatch.delenv('DATABASE_URL', raising=False)
     (tmp_path / 'data').mkdir()
     create_db(tmp_path / 'data/nexus.db', 'data')
-    responses = iter(['с', ''])
+    responses = iter(['н', 'с', ''])
     monkeypatch.setattr('builtins.input', lambda _: next(responses))
     assert backup.main() == 0
     manual = list(backup.BACKUPS.glob('nexus_manual_*.db'))
     assert len(manual) == 1 and read_value(manual[0]) == 'data'
-    assert len(list(backup.BACKUPS.glob('nexus_auto_*.db'))) == 1
+    assert len(list(backup.BACKUPS.glob('nexus_auto_*.db'))) == 0
 
 
 def test_manual_backup_from_separate_launcher(tmp_path, monkeypatch):
@@ -124,3 +128,39 @@ def test_manual_backup_without_database_fails_without_creating_file(tmp_path, mo
     with pytest.raises(FileNotFoundError):
         backup.create_manual()
     assert not backup.BACKUPS.exists()
+
+
+@pytest.mark.parametrize('answer', ['', 'н', 'нет', 'n', 'no'])
+def test_declining_startup_backup_creates_nothing(tmp_path, monkeypatch, answer):
+    monkeypatch.setattr(backup, 'ROOT', tmp_path)
+    monkeypatch.setattr(backup, 'BACKUPS', tmp_path / 'backups')
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    (tmp_path / 'data').mkdir()
+    create_db(tmp_path / 'data/nexus.db', 'safe')
+    responses = iter([answer, ''])
+    monkeypatch.setattr('builtins.input', lambda _: next(responses))
+    assert backup.main() == 0
+    assert not backup.BACKUPS.exists()
+
+
+def test_restore_cancelled_when_safety_backup_is_declined(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup, 'ROOT', tmp_path)
+    monkeypatch.setattr(backup, 'BACKUPS', tmp_path / 'backups')
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    (tmp_path / 'data').mkdir()
+    db = tmp_path / 'data/nexus.db'
+    create_db(db, 'old')
+    old = backup.snapshot(db)
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE sample SET text='current'")
+    answers = iter(['н', '1', 'ВОССТАНОВИТЬ', 'н'])
+    monkeypatch.setattr('builtins.input', lambda _: next(answers))
+    assert backup.main() == 0
+    assert read_value(db) == 'current'
+    assert list(backup.BACKUPS.glob('*.db')) == [old]
+
+
+def test_invalid_answer_reprompts_before_backup(tmp_path, monkeypatch):
+    answers = iter(['?', 'д'])
+    monkeypatch.setattr('builtins.input', lambda _: next(answers))
+    assert backup.ask_permission('Создать?')

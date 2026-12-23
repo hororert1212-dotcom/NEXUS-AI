@@ -67,14 +67,27 @@ def restore(db: Path, backup: Path) -> None:
             source.backup(target, pages=256, sleep=0.05)
 
 
+def ask_permission(question: str) -> bool:
+    while True:
+        answer = input(question + ' [д/Н]: ').strip().lower()
+        if answer in ('д', 'да', 'y', 'yes'):
+            return True
+        if answer in ('', 'н', 'нет', 'n', 'no'):
+            return False
+        print('Введите Д (да) или Н (нет).')
+
+
 def main() -> int:
     db = database_path()
     print('База данных:', db)
     if db.is_file():
-        saved = snapshot(db)
-        print('✅ Автоматическая резервная копия:', saved)
+        if ask_permission('Создать резервную копию перед запуском?'):
+            saved = snapshot(db)
+            print('✅ Резервная копия:', saved)
+        else:
+            print('ℹ️ Копия перед запуском не создаётся.')
     else:
-        print('ℹ️ База ещё не создана; первая копия появится при следующем запуске.')
+        print('ℹ️ База ещё не создана. Копию можно создать после первого запуска.')
     print('⚠ Копии содержат личные данные. Не публикуйте их; .env в них не входит.')
     copies = sorted(BACKUPS.glob('*.db'), key=lambda p: p.stat().st_mtime, reverse=True) if BACKUPS.exists() else []
     while True:
@@ -101,8 +114,15 @@ def main() -> int:
     if input('Введите ВОССТАНОВИТЬ для подтверждения: ').strip() != 'ВОССТАНОВИТЬ':
         print('Восстановление отменено; запуск с текущей базой.')
         return 0
+    if db.is_file():
+        print('Перед восстановлением необходимо сохранить защитную копию текущей базы.')
+        if not ask_permission('Разрешить создание защитной копии?'):
+            print('Восстановление отменено; текущая база не изменена.')
+            return 0
+        saved = snapshot(db, 'before_restore')
+        print('✅ Защитная копия:', saved)
     restore(db, selected)
-    print('✅ База восстановлена. Если прежняя база существовала, её копия сохранена в backups.')
+    print('✅ База восстановлена.')
     return 0
 
 
