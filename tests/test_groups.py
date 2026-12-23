@@ -259,6 +259,28 @@ async def test_bot_welcomes_when_added():
     await groups.on_added_to_group(event)
     text = bot.send_message.await_args.args[1]
     assert "/start" in text and "/ai" in text and "/group_settings" in text and "/duel" in text
+    bot.send_message.assert_awaited_once()
+    markup = bot.send_message.await_args.kwargs['reply_markup']
+    buttons = [b for row in markup.inline_keyboard for b in row]
+    assert any(b.url == 'https://t.me/TestBot?start=group' for b in buttons)
+    assert {'g:menu:ask', 'g:my_persona', 'g:menu:history', 'duelnew',
+            'g:menu:clearme', 'g:menu:admin', 'g:menu:help'} <= {b.callback_data for b in buttons}
+    assert 'g:menu:home' not in {b.callback_data for b in buttons}
+
+
+async def test_old_welcome_button_opens_menu_in_same_message(session, user_factory):
+    user = await user_factory(user_id=8213)
+    message = SimpleNamespace(chat=SimpleNamespace(id=-4000),
+        text='👋 Я NEXUS AI. Чтобы пользоваться мной в группе:\nСтарое приветствие',
+        edit_text=AsyncMock(), answer=AsyncMock())
+    callback = SimpleNamespace(message=message, answer=AsyncMock(),
+        bot=SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(username='TestBot'))))
+    await groups.group_main_menu(callback, session, user)
+    message.edit_text.assert_awaited_once()
+    message.answer.assert_not_awaited()
+    assert '👥 Меню группы · NEXUS AI' in message.edit_text.await_args.args[0]
+    buttons = [b for row in message.edit_text.await_args.kwargs['reply_markup'].inline_keyboard for b in row]
+    assert any(b.callback_data == 'g:menu:ask' for b in buttons)
 
 
 async def test_old_sqlite_schema_keeps_settings_when_new_tables_created(tmp_path):

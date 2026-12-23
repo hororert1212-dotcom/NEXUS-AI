@@ -817,26 +817,8 @@ async def group_model_select(callback: CallbackQuery, session=None, user: Option
 
 
 async def _send_welcome(chat_id: int, bot, username: str) -> None:
-    rows = []
-    if username:
-        rows.append([InlineKeyboardButton(text="🔗 Открыть бота и нажать /start", url=f"https://t.me/{username}?start=group")])
-    rows.append([InlineKeyboardButton(text="👥 Открыть меню группы", callback_data="g:menu:home")])
-    rows.append([InlineKeyboardButton(text="🤝 Диалог двух ИИ", callback_data="duelnew")])
-    rows.append([InlineKeyboardButton(text="❔ Помощь по группе", callback_data="g:help")])
-    keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
-    await bot.send_message(chat_id,
-        "👋 Я NEXUS AI. Чтобы пользоваться мной в группе:\n"
-        "1. Откройте бота в личном чате и нажмите /start — баланс привязан к вашему Telegram ID.\n"
-        "2. Напишите /ai вопрос или ответьте на моё сообщение — я учту его текст. Обычные сообщения и @упоминания не запускают ИИ.\n"
-        "3. Администратор группы может открыть /group_settings, выбрать модель и настроить автоудаление.\n"
-        "4. /duel — ограниченный диалог двух моделей с подтверждением расходов.\n"
-        "🎭 /my_character — выбрать персонажа только для своих ответов в этой группе.\n"
-        "5. /clear_my_group — очистить свою память в этой группе; администратору: /clear_group_all и /ai_stop_all.\n\n"
-        "По умолчанию NC списываются с автора запроса. Ответ виден всем в группе; "
-        "ваш групповой контекст хранится отдельно от личного. "
-        "Личные параметры для групп: в личном чате ⚙️ Настройки → 👥 В группах.\n"
-        "Справка: /group_help. Privacy Mode можно оставить включённым.",
-        reply_markup=keyboard, parse_mode=None)
+    await bot.send_message(chat_id, _group_menu_text('ru'),
+                           reply_markup=_group_menu_keyboard('ru', username), parse_mode=None)
 
 
 @router.my_chat_member(F.chat.type.in_({"group", "supergroup"}))
@@ -943,34 +925,59 @@ async def group_autodelete_select(callback: CallbackQuery, session, user: User, 
             if seconds else "✅ Автоудаление в этой группе выключено; ожидающие удаления этой группы отменены.", parse_mode=None)
 
 
-def _group_menu_keyboard(lang: str = 'ru') -> InlineKeyboardMarkup:
+def _group_menu_keyboard(lang: str = 'ru', username: str = '') -> InlineKeyboardMarkup:
     labels = {
         'ru': ('💬 Спросить бота', '🎭 Мой персонаж', '📚 История группы', '🤝 Диалог двух ИИ', '🗑 Очистить мою память', '⚙️ Настройки группы', '❔ Как это работает'),
         'en': ('💬 Ask the bot', '🎭 My character', '📚 Group history', '🤝 Two AI dialogue', '🗑 Clear my memory', '⚙️ Group settings', '❔ How it works'),
         'kk': ('💬 Боттан сұрау', '🎭 Менің кейіпкерім', '📚 Топ тарихы', '🤝 Екі ЖИ диалогы', '🗑 Жадымды тазалау', '⚙️ Топ баптаулары', '❔ Нұсқаулық'),
     }.get(lang, ())
     if not labels:
-        return _group_menu_keyboard('ru')
+        return _group_menu_keyboard('ru', username)
     actions = ('g:menu:ask', 'g:my_persona', 'g:menu:history', 'duelnew', 'g:menu:clearme', 'g:menu:admin', 'g:menu:help')
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=title, callback_data=action)] for title, action in zip(labels, actions)])
+    rows = [[InlineKeyboardButton(text=title, callback_data=action)] for title, action in zip(labels, actions)]
+    if username:
+        start_label = {'ru': '🔗 Открыть бота в личном чате', 'en': '🔗 Open bot privately', 'kk': '🔗 Ботты жеке чатта ашу'}[lang]
+        rows.insert(0, [InlineKeyboardButton(text=start_label, url=f'https://t.me/{username}?start=group')])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _group_menu_text(lang: str = 'ru') -> str:
+    texts = {
+        'ru': ("👥 Меню группы · NEXUS AI\n\n"
+               "👋 Чтобы начать, откройте бота в личном чате и нажмите /start. "
+               "Затем выберите действие ниже: задайте вопрос, выберите своего персонажа, откройте историю или диалог двух ИИ.\n\n"
+               "⚙️ Настройки группы доступны администраторам. По умолчанию NC списываются с автора запроса; "
+               "настройки плательщика сохраняются. Ответы и архив видны группе, личный чат отдельно.\n\n"
+               "Обычные сообщения и @упоминания не запускают ИИ. Можно также использовать /ai, "
+               "/group_settings, /duel и /group_help или ответить на сообщение бота. "
+               "Privacy Mode можно оставить включённым."),
+        'en': ("👥 Group menu · NEXUS AI\n\n"
+               "👋 Open the bot privately and press /start, then choose an action below. "
+               "Ask a question, choose your character, browse history or start a two-AI dialogue.\n\n"
+               "⚙️ Group settings are for administrators. By default the requester pays in NC; "
+               "existing payer settings remain. Answers and history are visible to the group; private chats stay separate.\n\n"
+               "Ordinary messages and @mentions do not start AI. You can also use /ai, /group_settings, "
+               "/duel or /group_help, or reply to the bot. Privacy Mode may remain enabled."),
+        'kk': ("👥 Топ мәзірі · NEXUS AI\n\n"
+               "👋 Алдымен ботты жеке чатта ашып, /start басыңыз. Содан кейін төменнен әрекетті таңдаңыз: "
+               "сұрақ қойыңыз, кейіпкеріңізді таңдаңыз, тарихты немесе екі ЖИ диалогын ашыңыз.\n\n"
+               "⚙️ Топ баптаулары әкімшілерге қолжетімді. Әдепкіде NC сұрау авторынан алынады; "
+               "төлеуші баптаулары сақталады. Жауаптар мен тарих топқа көрінеді, жеке чат бөлек.\n\n"
+               "Жай хабарламалар мен @атаулар ЖИ-ді іске қоспайды. /ai, /group_settings, /duel, "
+               "/group_help командаларын қолдануға немесе ботқа жауап беруге болады. Privacy Mode қосулы қала алады."),
+    }
+    return texts.get(lang, texts['ru'])
 
 
 @router.callback_query(F.data == 'g:menu:home')
 async def group_main_menu(callback: CallbackQuery, session, user):
     lang = await interface_language(session, user.telegram_id)
-    texts = {
-        'ru': ('👥 Меню группы\n\nВыберите действие. Общение и история доступны участникам; настройки группы — администраторам. '
-               'Каждый отвечает за свои действия; стоимость запросов и плательщик остаются прежними. Ответы и меню видны группе.'),
-        'en': ('👥 Group menu\n\nChoose an action. Chat and history are available to members; group settings are for administrators. '
-               'Existing request costs and payer settings remain. Answers and menus are visible to the group.'),
-        'kk': ('👥 Топ мәзірі\n\nӘрекетті таңдаңыз. Чат пен тарих қатысушыларға, топ баптаулары әкімшілерге қолжетімді. '
-               'Сұрау құны мен төлеуші өзгермейді. Жауаптар мен мәзір топқа көрінеді.'),
-    }
+    me = await callback.bot.me()
     await callback.answer()
     current = (getattr(callback.message, 'text', None) or '')
     # Не перезаписываем ответ, стоимость или чужую карточку персонажа.
-    edit = current.startswith(('👥 Меню группы', '👥 Group menu', '👥 Топ мәзірі', '📚 Архив группы', '⚙️ Настройки', '⚙️ Модель группы', '❔ Меню группы'))
-    await show_menu(callback.message, texts[lang], reply_markup=_group_menu_keyboard(lang), edit=edit)
+    edit = current.startswith(('👋 Я NEXUS AI. Чтобы пользоваться мной в группе:', '👥 Меню группы', '👥 Group menu', '👥 Топ мәзірі', '📚 Архив группы', '⚙️ Настройки', '⚙️ Модель группы', '❔ Меню группы'))
+    await show_menu(callback.message, _group_menu_text(lang), reply_markup=_group_menu_keyboard(lang, me.username or ''), edit=edit)
 
 
 async def _ask_for_menu_reply(callback, user_id: int, kind: str):
