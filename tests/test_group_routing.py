@@ -12,7 +12,7 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
         from decimal import Decimal
         from types import SimpleNamespace
         from aiogram.client.session.base import BaseSession
-        from aiogram.types import CallbackQuery, Chat, Message, Update, User
+        from aiogram.types import CallbackQuery, Chat, Message, Update, User, InlineKeyboardMarkup
         from sqlalchemy import select
         from app.config import get_settings
         from app.database.session import set_engine, init_db, create_session, dispose_db
@@ -47,7 +47,7 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
                     chat_id = int(method.chat_id)
                     sent = Message(message_id=method.message_id if action == 'editMessageText' else self.counter, date=datetime.now(timezone.utc),
                                    chat=Chat(id=chat_id, type='private' if chat_id > 0 else 'supergroup'),
-                                   text=method.text, reply_markup=getattr(method, 'reply_markup', None))
+                                   text=method.text, reply_markup=method.reply_markup if isinstance(getattr(method, 'reply_markup', None), InlineKeyboardMarkup) else None)
                     self.messages.append(sent)
                     return sent
                 if action == 'deleteMessage':
@@ -149,6 +149,71 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
             texts = [m.content for m in fake.calls[-1][1] if m.role == 'system']
             assert any(personas.instruction('bold') in text for text in texts)
             assert not any(personas.instruction('poet') in text for text in texts)
+            # Полное меню для участников, доступное без команд.
+            footer = bot.session.messages[-1]
+            assert any(b.callback_data == 'g:menu:home' for row in footer.reply_markup.inline_keyboard for b in row)
+            main_click = CallbackQuery(id='group-menu', from_user=member, chat_instance='group', message=footer, data='g:menu:home')
+            await dp.feed_update(bot, Update(update_id=515, callback_query=main_click), settings=settings)
+            group_main = bot.session.messages[-1]
+            buttons = [b.callback_data for row in group_main.reply_markup.inline_keyboard for b in row]
+            assert {'g:menu:ask', 'g:menu:history', 'g:my_persona', 'duelnew', 'g:menu:clearme', 'g:menu:admin'} <= set(buttons)
+            denied_settings = CallbackQuery(id='no-admin-menu', from_user=member, chat_instance='group', message=group_main, data='g:menu:admin')
+            await dp.feed_update(bot, Update(update_id=516, callback_query=denied_settings), settings=settings)
+            assert 'администратор' in (bot.session.callback_answers[-1] or '')
+            ask = CallbackQuery(id='ask-button', from_user=member, chat_instance='group', message=group_main, data='g:menu:ask')
+            await dp.feed_update(bot, Update(update_id=517, callback_query=ask), settings=settings)
+            invitation = bot.session.messages[-1].model_copy(update={'from_user': User(id=bot.id, is_bot=True, first_name='Bot')})
+            assert invitation.text.startswith('💬 Вопрос для бота:')
+            before = len(fake.calls)
+            not_yours = Message(message_id=253, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=author, text='чужой ответ', reply_to_message=invitation)
+            await dp.feed_update(bot, Update(update_id=518, message=not_yours), settings=settings)
+            assert len(fake.calls) == before
+            own_question = Message(message_id=254, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=member, text='тест вопроса из меню', reply_to_message=invitation)
+            await dp.feed_update(bot, Update(update_id=519, message=own_question), settings=settings)
+            assert len(fake.calls) == before + 1
+            assert fake.calls[-1][1][-1].content == 'тест вопроса из меню'
+            await dp.feed_update(bot, Update(update_id=520, message=own_question), settings=settings)
+            assert len(fake.calls) == before + 1
+            # Обычный участник ищет и листает общий архив кнопками.
+            from app.services.group_archive import save as archive_save
+            async with create_session() as session:
+                for i in range(4):
+                    await archive_save(session, -100123, member.id, f'особый запрос {i}', f'ответ {i}', 'free')
+                await session.commit()
+            history_click = CallbackQuery(id='history-menu', from_user=member, chat_instance='group', message=group_main, data='g:menu:history')
+            await dp.feed_update(bot, Update(update_id=521, callback_query=history_click), settings=settings)
+            history_menu = bot.session.messages[-1]
+            search_click = CallbackQuery(id='search-menu', from_user=member, chat_instance='group', message=history_menu, data='g:menu:search')
+            await dp.feed_update(bot, Update(update_id=522, callback_query=search_click), settings=settings)
+            search_prompt = bot.session.messages[-1].model_copy(update={'from_user': User(id=bot.id, is_bot=True, first_name='Bot')})
+            search_reply = Message(message_id=255, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=member, text='особый запрос', reply_to_message=search_prompt)
+            count_before_search = len(fake.calls)
+            await dp.feed_update(bot, Update(update_id=523, message=search_reply), settings=settings)
+            assert len(fake.calls) == count_before_search
+            results = bot.session.messages[-1]
+            assert 'особый запрос' in results.text
+            entry_button = next(b for row in results.reply_markup.inline_keyboard for b in row if b.callback_data.startswith('g:entry:'))
+            full_entry = CallbackQuery(id='full-entry', from_user=member, chat_instance='group', message=results, data=entry_button.callback_data)
+            await dp.feed_update(bot, Update(update_id=5231, callback_query=full_entry), settings=settings)
+            assert '📄 Запись' in bot.session.messages[-1].text and 'особый запрос' in bot.session.messages[-1].text
+            next_button = next(b for row in results.reply_markup.inline_keyboard for b in row if b.callback_data.startswith('g:hist:'))
+            other_page = CallbackQuery(id='foreign-page', from_user=author, chat_instance='group', message=results, data=next_button.callback_data)
+            await dp.feed_update(bot, Update(update_id=524, callback_query=other_page), settings=settings)
+            assert 'другого участника' in (bot.session.callback_answers[-1] or '')
+            next_click = CallbackQuery(id='next-page', from_user=member, chat_instance='group', message=results, data=next_button.callback_data)
+            await dp.feed_update(bot, Update(update_id=525, callback_query=next_click), settings=settings)
+            assert 'страница 2' in bot.session.messages[-1].text
+            # Свой интервал можно задать ответом, только после повторной проверки прав.
+            interval_denied = CallbackQuery(id='interval-denied', from_user=member, chat_instance='group', message=group_main, data='g:menu:interval')
+            await dp.feed_update(bot, Update(update_id=526, callback_query=interval_denied), settings=settings)
+            assert 'администратор' in (bot.session.callback_answers[-1] or '')
+            interval = CallbackQuery(id='interval-owner', from_user=author, chat_instance='group', message=group_main, data='g:menu:interval')
+            await dp.feed_update(bot, Update(update_id=527, callback_query=interval), settings=settings)
+            interval_prompt = bot.session.messages[-1].model_copy(update={'from_user': User(id=bot.id, is_bot=True, first_name='Bot')})
+            interval_reply = Message(message_id=256, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=author, text='123 сек', reply_to_message=interval_prompt)
+            await dp.feed_update(bot, Update(update_id=528, message=interval_reply), settings=settings)
+            from app.services.message_cleanup import manager as early_cleanup
+            assert early_cleanup.chat_intervals[-100123] == 123
             # Проверяем команду и кнопки через реальный dispatcher, включая повторную проверку прав.
             from app.database.models import TrackedBotMessage
             async with create_session() as session:
@@ -184,7 +249,7 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
             history_button = next(b for row in group_menu.reply_markup.inline_keyboard for b in row if b.callback_data == 'g:history')
             history_press = CallbackQuery(id='history-button', from_user=stranger, chat_instance='test-chat', message=group_menu, data=history_button.callback_data)
             await dp.feed_update(bot, Update(update_id=350, callback_query=history_press), settings=settings)
-            assert 'Тестовый ответ' in bot.session.messages[-1].text
+            assert 'особый запрос' in bot.session.messages[-1].text
             # Запасной обработчик всё ещё блокирует личные меню в группе.
             unsafe = CallbackQuery(id='unsafe', from_user=author, chat_instance='test-chat', message=group_menu, data='u:deldata')
             await dp.feed_update(bot, Update(update_id=36, callback_query=unsafe), settings=settings)
@@ -202,7 +267,7 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
             choose = next(b for row in auto_menu.reply_markup.inline_keyboard for b in row if b.callback_data == 'g:autodel:300')
             forbidden_auto = CallbackQuery(id='auto-forbidden', from_user=stranger, chat_instance='test-chat', message=auto_menu, data=choose.callback_data)
             await dp.feed_update(bot, Update(update_id=38, callback_query=forbidden_auto), settings=settings)
-            assert -100123 not in cleanup_manager.chat_intervals
+            assert cleanup_manager.chat_intervals[-100123] == 123
             auto_pick = CallbackQuery(id='auto-pick', from_user=author, chat_instance='test-chat', message=auto_menu, data=choose.callback_data)
             await dp.feed_update(bot, Update(update_id=39, callback_query=auto_pick), settings=settings)
             assert cleanup_manager.chat_intervals[-100123] == 300

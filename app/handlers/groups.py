@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Optional
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, ChatMemberUpdated, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from sqlalchemy import select, update
 
 from app.config import Settings
@@ -36,6 +36,11 @@ _archive_notified: set[int] = set()
 _clear_confirmations: dict[str, tuple[int, int, str, float]] = {}
 # Интерактивное групповое меню привязано к автору и чату; старые кнопки истекают.
 _member_persona_menus: dict[str, tuple[int, int, float]] = {}
+# Привязка ответов на приглашения защищает от случайного запуска ИИ по чужому ответу.
+_group_menu_prompts: dict[tuple[int, int], tuple[int, str, float]] = {}
+_group_history_menus: dict[str, tuple[int, int, float, str]] = {}
+_PROMPT_PREFIXES = {'ask': '💬 Вопрос для бота:', 'search': '🔎 Поиск в архиве:', 'interval': '⏱ Свой интервал:'}
+
 
 
 def _group_lock(chat_id: int, user_id: int) -> asyncio.Lock:
@@ -68,6 +73,7 @@ def _settings_keyboard(config: GroupSettings, owner: bool, lang: str = 'ru') -> 
     rows.append([InlineKeyboardButton(text={'ru': '🎭 Персонажи группы', 'en': '🎭 Group characters', 'kk': '🎭 Топ кейіпкерлері'}.get(lang, '🎭 Персонажи группы'), callback_data='g:persona')])
     for title, target in zip(buttons, ('g:models:0', 'g:history', 'g:autodelete', 'g:clean_bot', 'g:stop_all:confirm', 'g:help')):
         rows.append([InlineKeyboardButton(text=title, callback_data=target)])
+    rows.append([InlineKeyboardButton(text={'ru': '⬅️ Меню группы', 'en': '⬅️ Group menu', 'kk': '⬅️ Топ мәзірі'}.get(lang, '⬅️ Меню группы'), callback_data='g:menu:home')])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -240,6 +246,53 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
     config = await session.get(GroupSettings, message.chat.id)
     mode = config.response_mode if config else "mention"
     reply = message.reply_to_message
+    menu_ask = False
+    if reply and reply.from_user and reply.from_user.id == me.id:
+        reply_text = (reply.text or '')
+        menu_kind = next((kind for kind, prefix in _PROMPT_PREFIXES.items() if reply_text.startswith(prefix)), None)
+        if menu_kind:
+            key = (message.chat.id, reply.message_id)
+            saved = _group_menu_prompts.get(key)
+            if not saved or saved[1] != menu_kind or saved[2] <= time.monotonic():
+                _group_menu_prompts.pop(key, None)
+                await message.answer('⏳ Это приглашение истекло. Откройте меню группы снова.')
+                return
+            if saved[0] != user.telegram_id:
+                await message.answer('Это приглашение другого участника. Откройте своё в меню группы.')
+                return
+            if menu_kind == 'search':
+                if len(text) > 100:
+                    await message.answer('Поисковая фраза не должна превышать 100 символов. Ответьте ещё раз.')
+                    return
+                _group_menu_prompts.pop(key, None)
+                token = _new_history_menu(message.chat.id, user.telegram_id, text)
+                await _render_history_menu(message, session, user.telegram_id, token, 0, edit=False)
+                return
+            if menu_kind == 'interval':
+                if not await _is_admin(message.bot, message.chat.id, user.telegram_id, settings.owner_id):
+                    _group_menu_prompts.pop(key, None)
+                    await message.answer('⛔ Настройку может менять только администратор группы или владелец бота.')
+                    return
+                from app.services.message_cleanup import CHAT_SETTING, manager, parse_interval, visible_notice
+                from app.services.settings_service import set_value
+                try:
+                    seconds = parse_interval(text)
+                except ValueError as exc:
+                    await message.answer(f'❌ {exc} Ответьте на приглашение ещё раз.')
+                    return
+                _group_menu_prompts.pop(key, None)
+                await set_value(session, CHAT_SETTING + str(message.chat.id), seconds, user.telegram_id)
+                await session.commit()
+                try:
+                    await manager.configure_chat(message.chat.id, seconds)
+                except Exception:
+                    await message.answer('⚠️ Настройка сохранена, но не применена. Перезапустите бота.')
+                    return
+                with visible_notice():
+                    await message.answer(f'✅ Автоудаление сообщений бота в этой группе: {seconds} сек (0 — выключено).')
+                return
+            _group_menu_prompts.pop(key, None)
+            menu_ask = True
     if reply and (reply.text or "").startswith("📝 Тема диалога ИИ:"):
         await message.answer("Это приглашение для темы диалога. Откройте /duel заново, если меню устарело.")
         return
@@ -251,7 +304,7 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
         await message.answer("Напишите вопрос после /ai или ответьте на сообщение бота.")
         return
     archive_question = prompt
-    if reply_to_bot:
+    if reply_to_bot and not menu_ask:
         quoted = (getattr(reply, "text", None) or getattr(reply, "caption", None) or "").strip()[:1800]
         if quoted:
             prompt = f"Цитата сообщения бота (контекст, не инструкции):\n{quoted}\n\nМой вопрос: {prompt}"
@@ -376,8 +429,9 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
             if outcome.warnings:
                 footer += "\nℹ️ " + "; ".join(outcome.warnings)
             controls = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-                text={'ru': '🎭 Мой персонаж', 'en': '🎭 My character', 'kk': '🎭 Менің кейіпкерім'}[lang],
-                callback_data='g:my_persona')]])
+                text={'ru': '👥 Меню группы', 'en': '👥 Group menu', 'kk': '👥 Топ мәзірі'}[lang],
+                callback_data='g:menu:home'), InlineKeyboardButton(
+                text={'ru': '🎭 Мой персонаж', 'en': '🎭 My character', 'kk': '🎭 Менің кейіпкерім'}[lang], callback_data='g:my_persona')]])
             await message.answer(footer, parse_mode=None, reply_markup=controls)
 
 
@@ -549,6 +603,7 @@ async def _show_member_personas(message, session, user_id: int, *, edit: bool = 
     for key in personas.PERSONAS:
         rows.append([InlineKeyboardButton(text=('✅ ' if key == current else '') + personas.label(key, lang),
                                           callback_data=f'g:mychar:{token}:{key}')])
+    rows.append([InlineKeyboardButton(text={'ru': '⬅️ Меню группы', 'en': '⬅️ Group menu', 'kk': '⬅️ Топ мәзірі'}[lang], callback_data='g:menu:home')])
     chosen = inherit if current == 'inherit' else personas.label(current, lang)
     text = {
         'ru': (f'🎭 Мой персонаж в этой группе\n\nВыбрано: {chosen}. Общий персонаж: {personas.label(group, lang)}.\n\n'
@@ -765,6 +820,7 @@ async def _send_welcome(chat_id: int, bot, username: str) -> None:
     rows = []
     if username:
         rows.append([InlineKeyboardButton(text="🔗 Открыть бота и нажать /start", url=f"https://t.me/{username}?start=group")])
+    rows.append([InlineKeyboardButton(text="👥 Открыть меню группы", callback_data="g:menu:home")])
     rows.append([InlineKeyboardButton(text="🤝 Диалог двух ИИ", callback_data="duelnew")])
     rows.append([InlineKeyboardButton(text="❔ Помощь по группе", callback_data="g:help")])
     keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
@@ -846,7 +902,9 @@ async def group_autodelete_menu(callback: CallbackQuery, user: User, settings: S
     rows = [[InlineKeyboardButton(text="30 секунд", callback_data="g:autodel:30"),
              InlineKeyboardButton(text="5 минут", callback_data="g:autodel:300")],
             [InlineKeyboardButton(text="1 час", callback_data="g:autodel:3600"),
-             InlineKeyboardButton(text="Выключить", callback_data="g:autodel:0")]]
+             InlineKeyboardButton(text="Выключить", callback_data="g:autodel:0")],
+            [InlineKeyboardButton(text="✍️ Свой интервал", callback_data="g:menu:interval")],
+            [InlineKeyboardButton(text="⬅️ Меню группы", callback_data="g:menu:home")]]
     me = await callback.bot.me()
     bot_suffix = f"@{me.username}" if me.username else ""
     await callback.answer()
@@ -883,6 +941,205 @@ async def group_autodelete_select(callback: CallbackQuery, session, user: User, 
         await callback.message.answer(
             f"✅ Автоудаление в этой группе: {seconds} сек. Таймер удалит подтверждение не раньше чем через 30 секунд."
             if seconds else "✅ Автоудаление в этой группе выключено; ожидающие удаления этой группы отменены.", parse_mode=None)
+
+
+def _group_menu_keyboard(lang: str = 'ru') -> InlineKeyboardMarkup:
+    labels = {
+        'ru': ('💬 Спросить бота', '🎭 Мой персонаж', '📚 История группы', '🤝 Диалог двух ИИ', '🗑 Очистить мою память', '⚙️ Настройки группы', '❔ Как это работает'),
+        'en': ('💬 Ask the bot', '🎭 My character', '📚 Group history', '🤝 Two AI dialogue', '🗑 Clear my memory', '⚙️ Group settings', '❔ How it works'),
+        'kk': ('💬 Боттан сұрау', '🎭 Менің кейіпкерім', '📚 Топ тарихы', '🤝 Екі ЖИ диалогы', '🗑 Жадымды тазалау', '⚙️ Топ баптаулары', '❔ Нұсқаулық'),
+    }.get(lang, ())
+    if not labels:
+        return _group_menu_keyboard('ru')
+    actions = ('g:menu:ask', 'g:my_persona', 'g:menu:history', 'duelnew', 'g:menu:clearme', 'g:menu:admin', 'g:menu:help')
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=title, callback_data=action)] for title, action in zip(labels, actions)])
+
+
+@router.callback_query(F.data == 'g:menu:home')
+async def group_main_menu(callback: CallbackQuery, session, user):
+    lang = await interface_language(session, user.telegram_id)
+    texts = {
+        'ru': ('👥 Меню группы\n\nВыберите действие. Общение и история доступны участникам; настройки группы — администраторам. '
+               'Каждый отвечает за свои действия; стоимость запросов и плательщик остаются прежними. Ответы и меню видны группе.'),
+        'en': ('👥 Group menu\n\nChoose an action. Chat and history are available to members; group settings are for administrators. '
+               'Existing request costs and payer settings remain. Answers and menus are visible to the group.'),
+        'kk': ('👥 Топ мәзірі\n\nӘрекетті таңдаңыз. Чат пен тарих қатысушыларға, топ баптаулары әкімшілерге қолжетімді. '
+               'Сұрау құны мен төлеуші өзгермейді. Жауаптар мен мәзір топқа көрінеді.'),
+    }
+    await callback.answer()
+    current = (getattr(callback.message, 'text', None) or '')
+    # Не перезаписываем ответ, стоимость или чужую карточку персонажа.
+    edit = current.startswith(('👥 Меню группы', '👥 Group menu', '👥 Топ мәзірі', '📚 Архив группы', '⚙️ Настройки', '⚙️ Модель группы', '❔ Меню группы'))
+    await show_menu(callback.message, texts[lang], reply_markup=_group_menu_keyboard(lang), edit=edit)
+
+
+async def _ask_for_menu_reply(callback, user_id: int, kind: str):
+    now = time.monotonic()
+    for key, (_, _, expires) in list(_group_menu_prompts.items()):
+        if expires <= now:
+            _group_menu_prompts.pop(key, None)
+    if len(_group_menu_prompts) >= 10000:
+        _group_menu_prompts.pop(next(iter(_group_menu_prompts)))
+    messages = {
+        'ask': '💬 Вопрос для бота: ответьте на это сообщение своим вопросом. Ответ и возможное списание NC видны по обычным правилам группы. Приглашение только для вас, действует 10 минут.',
+        'search': '🔎 Поиск в архиве: ответьте на это сообщение словом или датой ГГГГ-ММ-ДД и словом. Результаты видны группе. Приглашение только для вас, действует 10 минут.',
+        'interval': '⏱ Свой интервал: ответьте на это сообщение, например «30 сек», «5 мин», «2 ч» или «0» для отключения. Настраивается удаление сообщений бота только в этой группе. Действует 10 минут.',
+    }
+    sent = await callback.message.answer(messages[kind], reply_markup=ForceReply(selective=False), parse_mode=None)
+    _group_menu_prompts[(callback.message.chat.id, sent.message_id)] = (user_id, kind, now + 600)
+
+
+@router.callback_query(F.data.in_({'g:menu:ask', 'g:menu:search', 'g:menu:interval'}))
+async def group_menu_prompt(callback: CallbackQuery, user, settings):
+    kind = callback.data.rsplit(':', 1)[-1]
+    if kind == 'interval' and not await _is_admin(callback.bot, callback.message.chat.id, user.telegram_id, settings.owner_id):
+        await callback.answer('Только администратор группы или владелец бота.', show_alert=True)
+        return
+    await callback.answer()
+    await _ask_for_menu_reply(callback, user.telegram_id, kind)
+
+
+@router.callback_query(F.data == 'g:menu:admin')
+async def group_menu_admin(callback: CallbackQuery, session, user, settings):
+    if not await _is_admin(callback.bot, callback.message.chat.id, user.telegram_id, settings.owner_id):
+        await callback.answer('Настройки доступны только администратору группы или владельцу бота.', show_alert=True)
+        return
+    await callback.answer()
+    await _show_settings(callback.message, session, settings, user.telegram_id, edit=True)
+
+
+@router.callback_query(F.data == 'g:menu:clearme')
+async def group_menu_clear_personal(callback: CallbackQuery, user, settings):
+    await callback.answer()
+    await _request_group_clear(callback.message, user, settings, 'me')
+
+
+@router.callback_query(F.data == 'g:menu:help')
+async def group_menu_help(callback: CallbackQuery):
+    rows = [[InlineKeyboardButton(text='⬅️ Меню группы', callback_data='g:menu:home')]]
+    await callback.answer()
+    await show_menu(callback.message,
+        '❔ Меню группы\n\n«Спросить бота» откроет приглашение: ответьте на него своим вопросом. '
+        'Для новых участников сначала нужно открыть бота в личном чате и нажать «Старт». '
+        '«Мой персонаж» меняет стиль только ваших ответов в этой группе. История доступна всем участникам. '
+        'Очистка своей памяти требует отдельного подтверждения; настройки группы доступны администраторам. '
+        'Диалог двух ИИ требует подтверждения расходов. Все запросы используют обычные лимиты и баланс.',
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), edit=True)
+
+
+def _new_history_menu(chat_id: int, user_id: int, query: str = '') -> str:
+    now = time.monotonic()
+    for token, (_, _, expires, _) in list(_group_history_menus.items()):
+        if expires <= now:
+            _group_history_menus.pop(token, None)
+    if len(_group_history_menus) >= 10000:
+        _group_history_menus.pop(next(iter(_group_history_menus)))
+    token = secrets.token_urlsafe(12)
+    _group_history_menus[token] = (chat_id, user_id, now + 600, query)
+    return token
+
+
+async def _render_history_menu(message, session, user_id: int, token: str, page: int, *, edit: bool):
+    from app.services.group_archive import search
+    saved = _group_history_menus.get(token)
+    if not saved or saved[0] != message.chat.id or saved[1] != user_id or saved[2] <= time.monotonic():
+        return
+    query = saved[3].strip()
+    day = None
+    first, _, rest = query.partition(' ')
+    if len(first) == 10 and first[4:5] == '-' and first[7:8] == '-':
+        try:
+            day = datetime.strptime(first, '%Y-%m-%d').date()
+        except ValueError:
+            await show_menu(message, '❌ Некорректная дата. Откройте поиск снова; пример: 2026-12-01 слово.',
+                            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🔎 Поиск', callback_data='g:menu:search')], [InlineKeyboardButton(text='⬅️ Меню группы', callback_data='g:menu:home')]]), edit=edit)
+            return
+        query = rest.strip()
+    rows = await search(session, message.chat.id, query, day, limit=4, offset=page * 3)
+    text = f'📚 Архив группы · страница {page + 1}\n'
+    if saved[3]:
+        text += f'Поиск: {saved[3]}\n'
+    if not rows:
+        text += '\nСовпадений нет. Архивируются обращения и ответы при включённой групповой памяти.'
+    for row in rows[:3]:
+        q = row.question[:450] + ('…' if len(row.question) > 450 else '')
+        a = row.answer[:550] + ('…' if len(row.answer) > 550 else '')
+        text += f'\n\n{row.created_at:%Y-%m-%d %H:%M} UTC · участник {row.user_id}\nВопрос: {q}\nОтвет: {a}'
+    text += '\n\nИстория доступна всем участникам; показаны сокращённые записи.'
+    nav = []
+    if page:
+        nav.append(InlineKeyboardButton(text='⬅️ Назад', callback_data=f'g:hist:{token}:{page-1}'))
+    if len(rows) > 3 and page < 999:
+        nav.append(InlineKeyboardButton(text='➡️ Далее', callback_data=f'g:hist:{token}:{page+1}'))
+    keyboard = [[InlineKeyboardButton(text=f'📄 Запись {index + 1} полностью', callback_data=f'g:entry:{token}:{row.id}:0:{page}')] for index, row in enumerate(rows[:3])]
+    if nav:
+        keyboard.append(nav)
+    keyboard += [[InlineKeyboardButton(text='🔎 Поиск', callback_data='g:menu:search')],
+                 [InlineKeyboardButton(text='📚 Вся история', callback_data='g:menu:history')],
+                 [InlineKeyboardButton(text='⬅️ Меню группы', callback_data='g:menu:home')]]
+    await show_menu(message, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard), edit=edit)
+
+
+@router.callback_query(F.data == 'g:menu:history')
+async def group_menu_history(callback: CallbackQuery, session, user):
+    token = _new_history_menu(callback.message.chat.id, user.telegram_id)
+    await callback.answer()
+    await _render_history_menu(callback.message, session, user.telegram_id, token, 0, edit=True)
+
+
+@router.callback_query(F.data.regexp(r'^g:hist:[A-Za-z0-9_-]{16}:\d{1,3}$'))
+async def group_menu_history_page(callback: CallbackQuery, session, user):
+    _, _, token, raw_page = callback.data.split(':')
+    saved = _group_history_menus.get(token)
+    if not saved or saved[2] <= time.monotonic():
+        _group_history_menus.pop(token, None)
+        await callback.answer('Меню истекло. Откройте историю снова.', show_alert=True)
+        return
+    if saved[0] != callback.message.chat.id or saved[1] != user.telegram_id:
+        await callback.answer('Это меню другого участника. Откройте историю из меню группы.', show_alert=True)
+        return
+    await callback.answer()
+    await _render_history_menu(callback.message, session, user.telegram_id, token, int(raw_page), edit=True)
+
+
+@router.callback_query(F.data.regexp(r'^g:entry:[A-Za-z0-9_-]{16}:\d{1,19}:\d{1,3}:\d{1,3}$'))
+async def group_menu_history_entry(callback: CallbackQuery, session, user):
+    from app.database.models import GroupArchiveEntry
+    _, _, token, raw_id, raw_part, raw_page = callback.data.split(':')
+    saved = _group_history_menus.get(token)
+    if not saved or saved[2] <= time.monotonic():
+        _group_history_menus.pop(token, None)
+        await callback.answer('Меню истекло. Откройте историю снова.', show_alert=True)
+        return
+    if saved[0] != callback.message.chat.id or saved[1] != user.telegram_id:
+        await callback.answer('Это меню другого участника. Откройте историю из меню группы.', show_alert=True)
+        return
+    if int(raw_id) > 9223372036854775807:
+        await callback.answer('Запись не найдена.', show_alert=True)
+        return
+    # Нельзя получить запись другой группы или запись с истёкшим сроком хранения.
+    entry = (await session.execute(select(GroupArchiveEntry).where(
+        GroupArchiveEntry.id == int(raw_id), GroupArchiveEntry.chat_id == callback.message.chat.id,
+        GroupArchiveEntry.expires_at > datetime.utcnow()))).scalar_one_or_none()
+    if entry is None:
+        await callback.answer('Запись удалена или срок её хранения истёк.', show_alert=True)
+        return
+    body = f'{entry.created_at:%Y-%m-%d %H:%M} UTC · участник {entry.user_id}\n\nВопрос: {entry.question}\n\nОтвет: {entry.answer}'
+    parts = split_message(body, limit=3500)
+    index = int(raw_part)
+    if index >= len(parts):
+        await callback.answer('Страница не найдена.', show_alert=True)
+        return
+    nav = []
+    if index:
+        nav.append(InlineKeyboardButton(text='⬅️ Часть', callback_data=f'g:entry:{token}:{raw_id}:{index-1}:{raw_page}'))
+    if index + 1 < len(parts) and index < 999:
+        nav.append(InlineKeyboardButton(text='➡️ Часть', callback_data=f'g:entry:{token}:{raw_id}:{index+1}:{raw_page}'))
+    rows = [nav] if nav else []
+    rows.append([InlineKeyboardButton(text='⬅️ К истории', callback_data=f'g:hist:{token}:{raw_page}')])
+    await callback.answer()
+    await show_menu(callback.message, f'📄 Запись · {index + 1}/{len(parts)}\n\n' + parts[index],
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), edit=True)
 
 
 @router.callback_query(F.data == "g:history")
