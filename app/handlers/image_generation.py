@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+import re
 import time
 from html import escape
 from types import SimpleNamespace
@@ -24,6 +25,7 @@ _locks: dict[int, asyncio.Lock] = {}
 _tracking: dict[str, SimpleNamespace] = {}
 _catalogs: dict[int, tuple[str, float, list]] = {}
 _selected: dict[int, tuple[str, polza_image.ImageModel]] = {}
+_reconcile_pending: dict[int, tuple[str, float, str]] = {}
 CATALOG_PAGE = 7
 POLL_INTERVAL = 5
 POLL_ATTEMPTS = 60
@@ -40,6 +42,55 @@ def result_kb(job_id):
     b.button(text='🎨 Раздел изображений', callback_data='m:gen_photo')
     b.adjust(1)
     return b.as_markup()
+
+
+@router.message(Command('image_reconcile'))
+async def image_reconcile(message: Message, session, user, settings):
+    if not _owner_private(message, user, settings):
+        await message.answer('Команда доступна только владельцу в личном чате.')
+        return
+    job_id = (message.text or '').partition(' ')[2].strip()
+    if not re.fullmatch(r'[0-9a-f]{32}', job_id):
+        await message.answer('Использование: /image_reconcile ID_задания')
+        return
+    job = await session.get(MediaBillingJob, job_id, populate_existing=True)
+    if (job is None or job.user_id != user.telegram_id or job.kind != 'image'
+            or job.status != 'review' or job.provider_id is not None or job.actual_nc is not None):
+        await message.answer('Задание не подходит для возврата: требуется review без ID Polza и известной стоимости.')
+        return
+    from app.services.display_currency import format_balance
+    amount = await format_balance(session, user.telegram_id, job.reserved_nc)
+    token = secrets.token_urlsafe(12)
+    _reconcile_pending[user.telegram_id] = (token, time.monotonic() + 120, job_id)
+    b = InlineKeyboardBuilder()
+    b.button(text='Подтверждаю: задания и расходов нет', callback_data='ig:reconcile:' + token)
+    await message.answer(
+        f'Ручная сверка <code>{job_id}</code>. Будет возвращён резерв {escape(amount)}.\n\n'
+        'Подтверждайте только после проверки, что в Polza по этой попытке нет ни задания, ни расходов. '
+        'Проверка не выполняется автоматически. Отмена — не нажимайте кнопку; срок 2 минуты.',
+        reply_markup=b.as_markup(), parse_mode='HTML')
+
+
+@router.callback_query(F.data.regexp(r'^ig:reconcile:[A-Za-z0-9_-]{16}$'))
+async def image_reconcile_confirm(callback: CallbackQuery, session, user, settings):
+    if not _owner_private(callback, user, settings):
+        await callback.answer('Нет доступа.', show_alert=True)
+        return
+    token = callback.data.rsplit(':', 1)[1]
+    pending = _reconcile_pending.get(user.telegram_id)
+    if not pending or pending[0] != token or pending[1] < time.monotonic():
+        await callback.answer('Подтверждение истекло или уже использовано.', show_alert=True)
+        return
+    _reconcile_pending.pop(user.telegram_id, None)
+    job_id = pending[2]
+    changed = await media_billing.reconcile_unidentified_image_no_charge(
+        session, job_id=job_id, user_id=user.telegram_id)
+    await session.commit()
+    await callback.answer('Сверка завершена.' if changed else 'Состояние изменилось, возврат не выполнен.', show_alert=True)
+    if changed:
+        await callback.message.answer(f'✅ Резерв задания <code>{job_id}</code> возвращён после вашей ручной сверки. Повторной генерации не было.', parse_mode='HTML')
+    else:
+        await callback.message.answer('Возврат не выполнен: состояние задания изменилось или резерв уже возвращён.')
 
 
 @router.message(Command('image'))
@@ -309,6 +360,7 @@ async def show_result(message, session, user_id, job_id, status, url, job=None):
         'dispatching': '⚠️ Ответ на отправку потерян. Сверьте расходы и задания в Polza; повторно не отправляйте.',
         'reserved': '⚠️ Задание осталось в резерве до отправки. Требуется ручная проверка.',
         'cancelled': 'Задание отменено до отправки.',
+        'reconciled_zero': '✅ Владелец подтвердил отсутствие задания и расходов в Polza; резерв возвращён после ручной сверки.',
     }
     text = texts.get(status, '⚠️ Неизвестное состояние. Требуется ручная сверка.')
     if job is not None:

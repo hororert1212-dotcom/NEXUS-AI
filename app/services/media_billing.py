@@ -131,6 +131,25 @@ async def cancel_before_dispatch(session, job_id: str) -> bool:
     return True
 
 
+async def reconcile_unidentified_image_no_charge(session, *, job_id: str, user_id: int) -> bool:
+    """Ручная сверка владельца: только review без ID Polza и известной стоимости.
+
+    Вызывающая сторона обязана получить явное подтверждение отсутствия задания
+    и расходов у провайдера. Возврат и отметка фиксируются одной транзакцией.
+    """
+    row = (await session.execute(update(MediaBillingJob)
+        .where(MediaBillingJob.id == job_id, MediaBillingJob.user_id == user_id,
+               MediaBillingJob.kind == 'image', MediaBillingJob.status == 'review',
+               MediaBillingJob.provider_id.is_(None), MediaBillingJob.actual_nc.is_(None))
+        .values(status='reconciled_zero', actual_nc=Decimal('0'), updated_at=datetime.utcnow())
+        .returning(MediaBillingJob.user_id, MediaBillingJob.reserved_nc)
+        .execution_options(synchronize_session=False))).one_or_none()
+    if row is None:
+        return False
+    await _refund_atomic(session, row.user_id, Decimal(row.reserved_nc), job_id)
+    return True
+
+
 async def settle(session, job_id: str, actual_nc: Decimal) -> str:
     """Списать подтверждённую стоимость, либо сохранить резерв для проверки."""
     actual = _amount(actual_nc, allow_zero=True)

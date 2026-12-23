@@ -185,3 +185,48 @@ def test_media_migration_upgrade_and_downgrade(tmp_path):
     assert not has_table()
     migrate('upgrade', 'head')
     assert has_table()
+
+
+async def test_manual_reconciliation_refunds_only_unidentified_review_once(session, user_factory):
+    user = await user_factory(user_id=94600, credits='100')
+    uid = user.telegram_id
+    for job_id in ('a' * 32, 'b' * 32, 'c' * 32):
+        await billing.reserve(session, job_id=job_id, user_id=uid, kind='image', amount=Decimal('20'))
+        await billing.mark_dispatching(session, job_id)
+    await billing.mark_review(session, 'a' * 32)
+    await billing.mark_processing(session, 'b' * 32, 'gen_123')
+    await billing.mark_review(session, 'b' * 32)
+    await billing.settle(session, 'c' * 32, Decimal('5'))
+    await session.commit()
+    assert not await billing.reconcile_unidentified_image_no_charge(session, job_id='a' * 32, user_id=uid+1)
+    assert not await billing.reconcile_unidentified_image_no_charge(session, job_id='b' * 32, user_id=uid)
+    assert not await billing.reconcile_unidentified_image_no_charge(session, job_id='c' * 32, user_id=uid)
+    assert await billing.reconcile_unidentified_image_no_charge(session, job_id='a' * 32, user_id=uid)
+    assert not await billing.reconcile_unidentified_image_no_charge(session, job_id='a' * 32, user_id=uid)
+    await session.commit()
+    await session.refresh(user)
+    assert user.credits == Decimal('75')
+    job = await session.get(MediaBillingJob, 'a' * 32, populate_existing=True)
+    assert job.status == 'reconciled_zero' and job.actual_nc == 0
+    assert (await session.get(MediaBillingJob, 'c' * 32, populate_existing=True)).actual_nc == 5
+
+
+async def test_manual_reconciliation_concurrent_refunds_once(db, user_factory):
+    user = await user_factory(user_id=94601, credits='100')
+    uid = user.telegram_id
+    job_id = '9' * 32
+    async with create_session() as session:
+        await billing.reserve(session, job_id=job_id, user_id=uid, kind='image', amount=Decimal('20'))
+        await billing.mark_dispatching(session, job_id)
+        await billing.mark_review(session, job_id)
+        await session.commit()
+    async def reconcile():
+        async with create_session() as session:
+            result = await billing.reconcile_unidentified_image_no_charge(session, job_id=job_id, user_id=uid)
+            await session.commit()
+            return result
+    assert sorted(await asyncio.gather(reconcile(), reconcile())) == [False, True]
+    async with create_session() as session:
+        assert (await session.get(User, uid)).credits == 100
+        txs = (await session.execute(select(CreditTransaction).where(CreditTransaction.user_id == uid))).scalars().all()
+        assert len(txs) == 2

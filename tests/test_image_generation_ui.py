@@ -261,3 +261,45 @@ async def test_catalog_fetch_error_does_not_start_paid_request(monkeypatch):
     await ui.image_catalog(callback, session, user, None)
     assert 'Ошибка' in callback.message.answer.await_args.args[0]
     start.assert_not_awaited()
+
+
+async def test_owner_confirms_reconciliation_once(session, user_factory, settings, monkeypatch):
+    from decimal import Decimal
+    from app.services import media_billing
+    user = await user_factory(user_id=settings.owner_id, credits='100')
+    uid = user.telegram_id
+    job_id = '1' * 32
+    await media_billing.reserve(session, job_id=job_id, user_id=uid, kind='image', amount=Decimal('20'))
+    await media_billing.mark_dispatching(session, job_id)
+    await media_billing.mark_review(session, job_id)
+    await session.commit()
+    monkeypatch.setattr(ui, '_owner_private', lambda *_: True)
+    message = SimpleNamespace(text='/image_reconcile ' + job_id, answer=AsyncMock())
+    await ui.image_reconcile(message, session, user, settings)
+    assert 'нет ни задания, ни расходов' in message.answer.await_args.args[0]
+    token = ui._reconcile_pending[uid][0]
+    callback = cb('ig:reconcile:' + token)
+    await ui.image_reconcile_confirm(callback, session, user, settings)
+    await ui.image_reconcile_confirm(callback, session, user, settings)
+    await session.refresh(user)
+    assert user.credits == 100
+    assert 'уже использовано' in callback.answer.await_args.args[0]
+
+
+async def test_nonowner_cannot_reconcile(session, user_factory, settings, monkeypatch):
+    from decimal import Decimal
+    from app.services import media_billing
+    owner = await user_factory(user_id=settings.owner_id, credits='100')
+    uid = owner.telegram_id
+    job_id = '2' * 32
+    await media_billing.reserve(session, job_id=job_id, user_id=uid, kind='image', amount=Decimal('20'))
+    await media_billing.mark_dispatching(session, job_id)
+    await media_billing.mark_review(session, job_id)
+    await session.commit()
+    monkeypatch.setattr(ui, '_owner_private', lambda *_: False)
+    ui._reconcile_pending[uid] = ('test', 999999999999, job_id)
+    callback = cb('ig:reconcile:test')
+    await ui.image_reconcile_confirm(callback, session, owner, settings)
+    await session.refresh(owner)
+    assert owner.credits == 80
+    ui._reconcile_pending.pop(uid, None)
