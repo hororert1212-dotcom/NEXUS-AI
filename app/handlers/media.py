@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery
 
 from app.keyboards.user import planned_feature_kb
@@ -49,16 +50,32 @@ FEATURES: dict[str, tuple[str, str]] = {
 
 def _make_handler(key: str):
     title, description = FEATURES[key]
+    titles = {
+        'en': {'m:gen_photo': '🎨 Image generation', 'm:video': '🎬 Video generation',
+               'm:music': '🎵 Music generation', 'm:sounds': '🔊 Sound generation',
+               'm:s3d': '🧊 3D generation', 'm:voice': '🎙 Voice: speech and recognition'},
+        'kk': {'m:gen_photo': '🎨 Сурет генерациясы', 'm:video': '🎬 Бейне генерациясы',
+               'm:music': '🎵 Музыка генерациясы', 'm:sounds': '🔊 Дыбыс генерациясы',
+               'm:s3d': '🧊 3D генерациясы', 'm:voice': '🎙 Дауыс: дыбыстау және тану'},
+    }
 
-    async def handler(callback: CallbackQuery) -> None:
-        await callback.answer("Раздел в разработке", show_alert=True)
-        await callback.message.answer(
-            f"🟠 <b>{title}</b>\n\n{description}\n\n"
-            "Этот раздел честно помечен как нереализованный — "
-            "результаты не имитируются. Актуальный статус: ROADMAP.md / "
-            "PROGRESS.md.",
-            reply_markup=planned_feature_kb(),
-        )
+    async def handler(callback: CallbackQuery, session, user) -> None:
+        from app.services.interface_language import language
+        lang = await language(session, user.telegram_id)
+        if lang == 'ru':
+            text = (f"🟠 <b>{title}</b>\n\n{description}\n\n"
+                    "Этот раздел пока не реализован, результаты не имитируются."
+                    " Актуальный статус: ROADMAP.md / PROGRESS.md.")
+        else:
+            body = {'en': 'This feature is planned for stage 2 and is not implemented yet. Results are not simulated.',
+                    'kk': 'Бұл функция 2-кезеңге жоспарланған және әлі іске асырылмаған. Нәтижелер имитацияланбайды.'}[lang]
+            text = f"🟠 <b>{titles[lang][key]}</b>\n\n{body}"
+        try:
+            await callback.message.edit_text(text, reply_markup=planned_feature_kb(lang), parse_mode='HTML')
+        except TelegramBadRequest as exc:
+            if 'not modified' not in str(exc).lower():
+                await callback.message.answer(text, reply_markup=planned_feature_kb(lang), parse_mode='HTML')
+        await callback.answer()
 
     return handler
 

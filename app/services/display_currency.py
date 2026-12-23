@@ -106,7 +106,11 @@ async def format_balance(session, user_id: int, nc) -> str:
             if currency in {'USD', 'KZT'}:
                 result /= (await get_rates())[currency]
     except RatesUnavailable:
-        return f'{nc:g} NC (курс временно недоступен)'
+        from app.services.interface_language import language
+        lang = await language(session, user_id)
+        message = {'ru': 'курс временно недоступен', 'en': 'exchange rate temporarily unavailable',
+                   'kk': 'валюта бағамы уақытша қолжетімсіз'}[lang]
+        return f'{nc:g} NC ({message})'
     precision = Decimal('1') if currency == 'KZT' else Decimal('0.01')
     result = result.quantize(precision, rounding=ROUND_HALF_UP)
     return f'≈ {result:f} {LABELS[currency]} ({nc:g} NC)'

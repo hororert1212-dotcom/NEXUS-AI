@@ -188,10 +188,11 @@ async def cb_startup_menu(
 
 
 @router.callback_query(F.data == "m:support")
-async def cb_support(callback: CallbackQuery) -> None:
+async def cb_support(callback: CallbackQuery, session: "AsyncSession", user: User) -> None:
     from app.handlers.support import show_support_menu
+    from app.services.interface_language import language
 
-    await show_support_menu(callback)
+    await show_support_menu(callback, await language(session, user.telegram_id))
 
 
 @router.callback_query(F.data == "m:settings")

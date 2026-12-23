@@ -156,3 +156,77 @@ async def test_subscriptions_show_actual_prices_and_credits_in_english_and_kazak
         assert str(settings.trial_credits) in text and str(settings.premium_credits) in text
         await subscriptions.cb_plans(cb, session, user, settings)
         assert str(settings.pro_credits) in cb.message.edit_text.await_args.args[0]
+
+
+async def test_localized_topup_keeps_invoice_payload_and_amount(session, user_factory):
+    from app.services.settings_service import set_value
+    from app.services.payments import build_credit_invoice
+    user = await user_factory(user_id=77311)
+    await set_value(session, 'payments_enabled', True)
+    await set_value(session, f'interface_language:{user.telegram_id}', 'en')
+    cb = callback('s:buy_credits')
+    state = SimpleNamespace(set_state=AsyncMock(), clear=AsyncMock())
+    await subscriptions.cb_buy_credits(cb, session, state, user)
+    assert 'Add NC' in cb.message.answer.await_args.args[0]
+    msg = SimpleNamespace(text='10', answer=AsyncMock(), answer_invoice=AsyncMock())
+    await subscriptions.on_credit_amount(msg, session, user, state)
+    got = msg.answer_invoice.await_args.kwargs
+    expected = build_credit_invoice(user.telegram_id, 10)
+    assert got['payload'] == expected['payload'] and got['currency'] == expected['currency']
+    assert got['prices'] == expected['prices'] and got['description'] == '30000 NC for AI requests'
+
+
+async def test_localized_promo_does_not_change_activation(session, user_factory, settings):
+    from app.database.models import PromoCode
+    from app.services.settings_service import set_value
+    user = await user_factory(user_id=77312)
+    await set_value(session, f'interface_language:{user.telegram_id}', 'kk')
+    session.add(PromoCode(code='LANGTEST', plan='premium', duration_hours=24, credits=7, max_uses=1, used_count=0, enabled=True))
+    await session.commit()
+    msg = SimpleNamespace(text='LANGTEST', answer=AsyncMock())
+    await subscriptions.on_promo_code(msg, session, user, settings, SimpleNamespace(clear=AsyncMock()))
+    assert 'Промокод іске қосылды' in msg.answer.await_args.args[0]
+    assert str(settings.premium_credits + 7) in msg.answer.await_args.args[0]
+
+
+async def test_support_creation_translation_and_navigation(session, user_factory):
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.base import StorageKey
+    from aiogram.fsm.storage.memory import MemoryStorage
+    from app.handlers import support
+    from app.services.settings_service import set_value
+    user = await user_factory(user_id=77313)
+    await set_value(session, f'interface_language:{user.telegram_id}', 'en')
+    state = FSMContext(storage=MemoryStorage(), key=StorageKey(bot_id=1, chat_id=user.telegram_id, user_id=user.telegram_id))
+    cb = callback('t:create')
+    await support.cb_create_start(cb, state, session, user)
+    assert 'choose a category' in cb.message.edit_text.await_args.args[0]
+    cb.message.answer.assert_not_awaited()
+    category = cb.message.edit_text.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
+    assert 'Payment problem' in category.text and category.callback_data == 't:cat:payment'
+    cb.data = category.callback_data
+    await support.cb_category(cb, state)
+    assert 'describe the issue' in cb.message.answer.await_args.args[0]
+    msg = SimpleNamespace(text='Example issue', answer=AsyncMock())
+    await support.cb_description(msg, state)
+    assert 'Step 3/3' in msg.answer.await_args.args[0]
+    await support.cb_attach_done(cb, state)
+    assert 'Example issue' in cb.message.edit_text.await_args.args[0]
+    assert 'Review your request' in cb.message.edit_text.await_args.args[0]
+    await support.cb_cancel(cb, state)
+    assert await state.get_state() is None
+    assert '<b>Support</b>' in cb.message.edit_text.await_args.args[0]
+
+
+async def test_planned_generation_is_honestly_labelled_and_reuses_menu(session, user_factory):
+    from app.handlers.media import _make_handler
+    from app.services.settings_service import set_value
+    user = await user_factory(user_id=77314)
+    await set_value(session, f'interface_language:{user.telegram_id}', 'en')
+    cb = callback('m:gen_photo')
+    await _make_handler('m:gen_photo')(cb, session, user)
+    assert 'not implemented yet' in cb.message.edit_text.await_args.args[0]
+    cb.message.answer.assert_not_awaited()
+    await set_value(session, f'interface_language:{user.telegram_id}', 'kk')
+    await _make_handler('m:video')(cb, session, user)
+    assert 'әлі іске асырылмаған' in cb.message.edit_text.await_args.args[0]

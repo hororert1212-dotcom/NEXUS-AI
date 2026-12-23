@@ -20,6 +20,7 @@ from app.keyboards.user import (
     ticket_view_kb,
 )
 from app.services import notifications, support as support_service
+from app.services.support_language import text as support_text, categories as support_categories
 from app.services.support import CATEGORY_LABELS, STATUS_LABELS
 from app.states import SupportStates
 from app.utils.text import split_message, truncate
@@ -33,47 +34,43 @@ router = Router(name="support")
 PAGE_SIZE = 5
 
 
-async def show_support_menu(callback: CallbackQuery) -> None:
-    text = (
-        "🛟 <b>Техническая поддержка</b>\n\n"
-        "Мы поможем с оплатой, подпиской, ошибками нейросетей "
-        "и приложением.\n\n"
-        "Каждому обращению присваивается уникальный номер."
-    )
+async def show_support_menu(callback: CallbackQuery, lang: str = 'ru') -> None:
+    text = support_text(lang, 'menu')
     try:
-        await callback.message.edit_text(text, reply_markup=support_menu_kb(), parse_mode="HTML")
+        await callback.message.edit_text(text, reply_markup=support_menu_kb(lang), parse_mode="HTML")
         await callback.answer()
     except TelegramBadRequest as exc:
         if "not modified" not in str(exc).lower():
-            await callback.message.answer(text, reply_markup=support_menu_kb(), parse_mode="HTML")
+            await callback.message.answer(text, reply_markup=support_menu_kb(lang), parse_mode="HTML")
         await callback.answer()
 
 
 @router.callback_query(F.data == "t:create")
-async def cb_create_start(callback: CallbackQuery, state: FSMContext) -> None:
+async def cb_create_start(callback: CallbackQuery, state: FSMContext, session: "AsyncSession", user: User) -> None:
+    from app.services.interface_language import language
+    lang = await language(session, user.telegram_id)
     await state.set_state(SupportStates.category)
+    await state.update_data(support_language=lang)
     await callback.answer()
-    await callback.message.answer(
-        "📝 <b>Создание обращения</b>\n\nШаг 1/3 — выберите категорию:",
-        reply_markup=category_kb(),
-    )
+    try:
+        await callback.message.edit_text(support_text(lang, 'create'), reply_markup=category_kb(lang), parse_mode='HTML')
+    except TelegramBadRequest as exc:
+        if 'not modified' not in str(exc).lower():
+            await callback.message.answer(support_text(lang, 'create'), reply_markup=category_kb(lang), parse_mode='HTML')
 
 
 @router.callback_query(SupportStates.category, F.data.startswith("t:cat:"))
-async def cb_category(
-    callback: CallbackQuery, state: FSMContext
-) -> None:
+async def cb_category(callback: CallbackQuery, state: FSMContext) -> None:
     category = callback.data.split(":", 2)[2]
+    data = await state.get_data()
+    lang = data.get('support_language', 'ru')
     if category not in CATEGORY_LABELS:
         await callback.answer("Неизвестная категория", show_alert=True)
         return
     await state.update_data(category=category)
     await state.set_state(SupportStates.description)
-    await callback.answer(CATEGORY_LABELS[category])
-    await callback.message.answer(
-        "Шаг 2/3 — опишите проблему подробно (текстом):\n\n"
-        "Что произошло? Что вы ожидали? Как повторить?"
-    )
+    await callback.answer(support_categories(lang)[category])
+    await callback.message.answer(support_text(lang, 'describe'))
 
 
 @router.message(SupportStates.description, F.text)
@@ -86,21 +83,19 @@ async def cb_description(message: Message, state: FSMContext) -> None:
         await message.answer(f"❌ {exc}")
         return
     await state.update_data(description=text)
+    data = await state.get_data()
+    lang = data.get('support_language', 'ru')
     await state.set_state(SupportStates.attachments)
-    await message.answer(
-        "Шаг 3/3 — прикрепите вложения (фото, видео, документы, голосовые) "
-        "или нажмите «✅ Готово» без вложений.",
-        reply_markup=_attach_kb(),
-    )
+    await message.answer(support_text(lang, 'attach'), reply_markup=_attach_kb(lang))
 
 
-def _attach_kb():
+def _attach_kb(lang: str = "ru"):
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="✅ Готово, создать обращение", callback_data="t:attach_done")],
-            [InlineKeyboardButton(text="❌ Отмена", callback_data="t:cancel")],
+            [InlineKeyboardButton(text=support_text(lang, "done"), callback_data="t:attach_done")],
+            [InlineKeyboardButton(text=support_text(lang, "cancel"), callback_data="t:cancel")],
         ]
     )
 
@@ -115,8 +110,9 @@ async def attach_photo(message: Message, state: FSMContext) -> None:
     )
     await state.update_data(attachments=atts)
     await message.answer(
-        f"📎 Фото добавлено ({len(atts)} вл.). Ещё или «Готово»:",
-        reply_markup=_attach_kb(),
+        support_text(data.get('support_language', 'ru'), 'attached').format(
+            kind=support_text(data.get('support_language', 'ru'), 'kinds')['photo'], count=len(atts)),
+        reply_markup=_attach_kb(data.get("support_language", "ru")),
     )
 
 
@@ -134,8 +130,9 @@ async def attach_document(message: Message, state: FSMContext) -> None:
     )
     await state.update_data(attachments=atts)
     await message.answer(
-        f"📎 Документ добавлен ({len(atts)} вл.). Ещё или «Готово»:",
-        reply_markup=_attach_kb(),
+        support_text(data.get('support_language', 'ru'), 'attached').format(
+            kind=support_text(data.get('support_language', 'ru'), 'kinds')['document'], count=len(atts)),
+        reply_markup=_attach_kb(data.get("support_language", "ru")),
     )
 
 
@@ -148,8 +145,9 @@ async def attach_video(message: Message, state: FSMContext) -> None:
     )
     await state.update_data(attachments=atts)
     await message.answer(
-        f"📎 Видео добавлено ({len(atts)} вл.). Ещё или «Готово»:",
-        reply_markup=_attach_kb(),
+        support_text(data.get('support_language', 'ru'), 'attached').format(
+            kind=support_text(data.get('support_language', 'ru'), 'kinds')['video'], count=len(atts)),
+        reply_markup=_attach_kb(data.get("support_language", "ru")),
     )
 
 
@@ -162,8 +160,9 @@ async def attach_voice(message: Message, state: FSMContext) -> None:
     )
     await state.update_data(attachments=atts)
     await message.answer(
-        f"📎 Голосовое добавлено ({len(atts)} вл.). Ещё или «Готово»:",
-        reply_markup=_attach_kb(),
+        support_text(data.get('support_language', 'ru'), 'attached').format(
+            kind=support_text(data.get('support_language', 'ru'), 'kinds')['voice'], count=len(atts)),
+        reply_markup=_attach_kb(data.get("support_language", "ru")),
     )
 
 
@@ -171,23 +170,16 @@ async def attach_voice(message: Message, state: FSMContext) -> None:
 async def cb_attach_done(callback: CallbackQuery, state: FSMContext) -> None:
     data = await state.get_data()
     atts = data.get("attachments", [])
-    text = (
-        "📋 <b>Проверьте обращение</b>\n\n"
-        f"Категория: {CATEGORY_LABELS.get(data.get('category'), '—')}\n"
-        f"Описание: {truncate(data.get('description', ''), 500)}\n"
-        f"Вложений: {len(atts)}\n\n"
-        "Создать обращение?"
-    )
+    lang = data.get('support_language', 'ru')
+    text = support_text(lang, 'confirm').format(
+        category=support_categories(lang).get(data.get('category'), '—'),
+        description=truncate(data.get('description', ''), 500), count=len(atts))
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-    markup = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(text="✅ Создать", callback_data="t:confirm"),
-                InlineKeyboardButton(text="❌ Отмена", callback_data="t:cancel"),
-            ]
-        ]
-    )
+    markup = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=support_text(lang, 'confirm_button'), callback_data="t:confirm"),
+        InlineKeyboardButton(text=support_text(lang, 'cancel'), callback_data="t:cancel"),
+    ]])
     await state.set_state(SupportStates.confirm)
     await callback.message.edit_text(text, reply_markup=markup)
     await callback.answer()
@@ -222,12 +214,9 @@ async def cb_confirm(
         return
 
     await state.clear()
-    await callback.message.edit_text(
-        f"✅ Обращение создано: <b>№{ticket.number}</b>\n"
-        f"Категория: {CATEGORY_LABELS.get(ticket.category)}\n\n"
-        "Сотрудник поддержки ответит в этом чате. "
-        "Статус можно посмотреть командой /start → 🛟 Поддержка."
-    )
+    lang = data.get('support_language', 'ru')
+    await callback.message.edit_text(support_text(lang, 'created').format(
+        number=ticket.number, category=support_categories(lang).get(ticket.category, ticket.category)))
     await callback.answer()
 
     # Уведомление владельцу/администраторам
@@ -256,11 +245,9 @@ async def cb_confirm(
 async def cb_cancel(
     callback: CallbackQuery, state: FSMContext
 ) -> None:
+    data = await state.get_data()
     await state.clear()
-    await callback.answer("Отменено")
-    await callback.message.answer(
-        "Создание обращения отменено.", reply_markup=support_menu_kb()
-    )
+    await show_support_menu(callback, data.get('support_language', 'ru'))
 
 
 # ------------------------------------------------------------ список/просмотр
@@ -290,8 +277,9 @@ async def cb_list(
     try:
         await callback.message.edit_text(text, reply_markup=markup)
         await callback.answer()
-    except TelegramBadRequest:
-        await callback.message.answer(text, reply_markup=markup)
+    except TelegramBadRequest as exc:
+        if 'not modified' not in str(exc).lower():
+            await callback.message.answer(text, reply_markup=markup)
         await callback.answer()
 
 
@@ -328,8 +316,9 @@ async def cb_view(
     try:
         await callback.message.edit_text(text, reply_markup=markup)
         await callback.answer()
-    except TelegramBadRequest:
-        await callback.message.answer(text, reply_markup=markup)
+    except TelegramBadRequest as exc:
+        if 'not modified' not in str(exc).lower():
+            await callback.message.answer(text, reply_markup=markup)
         await callback.answer()
 
 

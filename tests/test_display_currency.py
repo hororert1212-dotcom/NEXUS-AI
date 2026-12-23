@@ -87,3 +87,14 @@ async def test_private_chat_charge_uses_preference(session, user_factory):
     msg = SimpleNamespace(answer=AsyncMock())
     await _send_ai_answer(msg, ChatOutcome(ok=True, text='ответ', credits_spent=Decimal('3000')), user, session)
     assert '≈ −1.00 ⭐ (−3000 NC)' in msg.answer.await_args.args[0]
+
+
+async def test_rate_fallback_message_uses_interface_language(session, user_factory, monkeypatch):
+    from app.services.settings_service import set_value
+    user = await user_factory(user_id=83996, credits='3000')
+    await set_value(session, f'display_currency:{user.telegram_id}', 'USD')
+    monkeypatch.setattr(c, 'get_rates', AsyncMock(side_effect=c.RatesUnavailable()))
+    await set_value(session, f'interface_language:{user.telegram_id}', 'en')
+    assert 'exchange rate temporarily unavailable' in await c.format_balance(session, user.telegram_id, user.credits)
+    await set_value(session, f'interface_language:{user.telegram_id}', 'kk')
+    assert 'валюта бағамы уақытша қолжетімсіз' in await c.format_balance(session, user.telegram_id, user.credits)

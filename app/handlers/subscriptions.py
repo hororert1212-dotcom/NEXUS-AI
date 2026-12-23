@@ -15,6 +15,7 @@ from app.config import Settings
 from app.database.models import User
 from app.keyboards.user import plans_kb, subscriptions_kb
 from app.services import settings_service
+from app.services.interface_language import language, purchase_text
 from app.services import subscriptions as subs_service
 from app.states import PromoStates
 from app.utils.formatting import format_credits, plan_label
@@ -165,50 +166,53 @@ async def cb_buy(
     settings: Settings,
     state: FSMContext,
 ) -> None:
+    lang = await language(session, user.telegram_id)
     plan = callback.data.split(":")[2]
     if plan not in {"trial", "premium", "pro"}:
-        await callback.answer("Неизвестный тариф", show_alert=True)
+        await callback.answer(purchase_text(lang, "unknown_plan"), show_alert=True)
         return
 
     payments_on = await settings_service.payments_enabled(session)
     if not payments_on:
-        await callback.answer("Платежи отключены", show_alert=True)
-        await callback.message.answer(
-            "💳 Покупка временно недоступна: платежи отключены владельцем "
-            "до завершения тестирования.\n"
-            "Подписку может выдать администратор."
-        )
+        await callback.answer(purchase_text(lang, "pay_off"), show_alert=True)
         return
 
     if plan == "trial" and not await settings_service.trial_promo_enabled(session):
-        await callback.answer("TRIAL-акция отключена", show_alert=True)
+        await callback.answer(purchase_text(lang, "trial_disabled"), show_alert=True)
         return
 
     if plan == "trial" and not subs_service.trial_eligible(user, settings):
-        await callback.answer("TRIAL уже использован", show_alert=True)
+        await callback.answer(purchase_text(lang, "trial_already"), show_alert=True)
         return
 
     from app.services.payments import build_invoice
 
     invoice = build_invoice(plan, user.telegram_id, settings)
+    if lang in {'en', 'kk'}:
+        credits = subs_service.plan_credits(settings, plan)
+        hours = int(subs_service.plan_duration(settings, plan).total_seconds() // 3600)
+        invoice['title'] = f'NEXUS AI — {plan.upper()}'
+        if lang == 'en':
+            invoice['description'] = f'{hours} hours, {credits} NC credits.' + (' One-time purchase.' if plan == 'trial' else '')
+        else:
+            invoice['description'] = f'{hours} сағат, {credits} NC кредит.' + (' Бір рет сатып алынады.' if plan == 'trial' else '')
     try:
         await callback.message.answer_invoice(**invoice)
         await callback.answer()
     except TelegramBadRequest as exc:
         logger.warning("Ошибка отправки инвойса: %s", exc)
-        await callback.answer("Не удалось создать счёт", show_alert=True)
+        await callback.answer(purchase_text(lang, "invoice_error"), show_alert=True)
 
 
 # ------------------------------------------------------------ промокоды
 
 
 @router.callback_query(F.data == "s:promo")
-async def cb_promo_start(callback: CallbackQuery, state: FSMContext) -> None:
+async def cb_promo_start(callback: CallbackQuery, state: FSMContext, session: "AsyncSession", user: User) -> None:
+    lang = await language(session, user.telegram_id)
     await state.set_state(PromoStates.waiting_code)
     await callback.answer()
-    await callback.message.answer(
-        "🎟 Введите промокод (буквы, цифры, дефис):"
-    )
+    await callback.message.answer(purchase_text(lang, 'promo_prompt'))
 
 
 @router.message(PromoStates.waiting_code, F.text)
@@ -219,6 +223,7 @@ async def on_promo_code(
     settings: Settings,
     state: FSMContext,
 ) -> None:
+    lang = await language(session, user.telegram_id)
     await state.clear()
     from datetime import datetime, timedelta
     from decimal import Decimal
@@ -231,7 +236,7 @@ async def on_promo_code(
     try:
         code = valid_promo(message.text or "")
     except ValueError:
-        await message.answer("❌ Некорректный формат промокода.")
+        await message.answer(purchase_text(lang, 'promo_format'))
         return
 
     promo = (
@@ -244,7 +249,7 @@ async def on_promo_code(
         or promo.used_count >= promo.max_uses
         or (promo.expires_at and promo.expires_at <= now)
     ):
-        await message.answer("❌ Промокод недействителен или уже использован.")
+        await message.answer(purchase_text(lang, 'promo_invalid'))
         return
 
     from app.database.models import PromoRedemption, Subscription, SubSource
@@ -264,7 +269,7 @@ async def on_promo_code(
         ).limit(1)
     )
     if old.scalar_one_or_none() is not None:
-        await message.answer("❌ Ранее вы уже активировали промокод этого тарифа; его код не сохранился в старой истории.")
+        await message.answer(purchase_text(lang, 'promo_old'))
         return
     redemption = PromoRedemption(user_id=user.telegram_id, code=code, created_at=now)
     session.add(redemption)
@@ -272,7 +277,7 @@ async def on_promo_code(
         await session.flush()
     except IntegrityError:
         await session.rollback()
-        await message.answer("❌ Вы уже активировали этот промокод.")
+        await message.answer(purchase_text(lang, 'promo_used'))
         return
 
     result = await session.execute(
@@ -287,7 +292,7 @@ async def on_promo_code(
     )
     if not result.rowcount:
         await session.rollback()
-        await message.answer("❌ Промокод недействителен или уже использован.")
+        await message.answer(purchase_text(lang, 'promo_invalid'))
         return
 
     try:
@@ -297,7 +302,7 @@ async def on_promo_code(
         )
     except subs_service.TrialAlreadyUsed:
         await session.rollback()
-        await message.answer("❌ Пробная подписка уже использована.")
+        await message.answer(purchase_text(lang, 'trial_used'))
         return
     redemption.subscription_id = sub.id
     if promo.credits > 0:
@@ -315,29 +320,24 @@ async def on_promo_code(
             )
         )
     await session.commit()
-    await message.answer(
-        f"✅ Промокод активирован: {plan_label(promo.plan)} на "
-        f"{promo.duration_hours} ч!"
-        + f"\n🪙 Начислено {subs_service.plan_credits(settings, promo.plan) + promo.credits} NC "
-        + f"(тариф: {subs_service.plan_credits(settings, promo.plan)} NC, промокод дополнительно: {promo.credits} NC)."
-    )
+    base = subs_service.plan_credits(settings, promo.plan)
+    await message.answer(purchase_text(lang, 'promo_success', plan=plan_label(promo.plan) if lang == 'ru' else promo.plan.upper(),
+                                       hours=promo.duration_hours, total=base + promo.credits,
+                                       base=base, extra=promo.credits))
 
 
 @router.callback_query(F.data == "s:buy_credits")
-async def cb_buy_credits(callback: CallbackQuery, session: "AsyncSession", state: FSMContext) -> None:
+async def cb_buy_credits(callback: CallbackQuery, session: "AsyncSession", state: FSMContext, user: User | None = None) -> None:
     from app.states import CreditPurchaseStates
+    lang = await language(session, user.telegram_id) if user is not None else 'ru'
     if not await settings_service.payments_enabled(session):
-        await callback.answer("Платежи отключены", show_alert=True)
+        await callback.answer(purchase_text(lang, 'pay_off'), show_alert=True)
         return
     from app.services.payments import NC_PER_STAR
     rate = NC_PER_STAR
     await state.set_state(CreditPurchaseStates.amount)
     await callback.answer()
-    await callback.message.answer(
-        "🪙 Пополнение баланса NC через Telegram Stars.\n"
-        f"Примеры: 1 ⭐ → {rate} NC; 10 ⭐ → {10 * rate} NC; 100 ⭐ → {100 * rate} NC.\n"
-        "Введите целую сумму от 1 до 10000 ⭐. Отмена: /cancel"
-    )
+    await callback.message.answer(purchase_text(lang, 'topup', one=rate, ten=10 * rate, hundred=100 * rate))
 
 
 from app.states import CreditPurchaseStates
@@ -346,14 +346,24 @@ from app.states import CreditPurchaseStates
 @router.message(CreditPurchaseStates.amount, F.text)
 async def on_credit_amount(message: Message, session: "AsyncSession", user: User, state: FSMContext) -> None:
     from app.services.payments import build_credit_invoice, PaymentError
+    lang = await language(session, user.telegram_id)
     if not await settings_service.payments_enabled(session):
         await state.clear()
-        await message.answer("Платежи отключены.")
+        await message.answer(purchase_text(lang, 'pay_off_message'))
         return
     try:
-        invoice = build_credit_invoice(user.telegram_id, int((message.text or "").strip()))
+        stars = int((message.text or "").strip())
+        invoice = build_credit_invoice(user.telegram_id, stars)
+        if lang in {'en', 'kk'}:
+            from app.services.payments import NC_PER_STAR
+            if lang == 'en':
+                invoice['title'] = 'NEXUS AI — NC top-up'
+                invoice['description'] = f'{stars * NC_PER_STAR} NC for AI requests'
+            else:
+                invoice['title'] = 'NEXUS AI — NC толтыру'
+                invoice['description'] = f'ЖИ сұрауларына {stars * NC_PER_STAR} NC'
     except (ValueError, PaymentError):
-        await message.answer("Введите целую сумму от 1 до 10000 ⭐.")
+        await message.answer(purchase_text(lang, 'topup_invalid'))
         return
     await state.clear()
     await message.answer_invoice(**invoice)

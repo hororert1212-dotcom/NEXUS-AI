@@ -201,13 +201,11 @@ def doc_actions_kb() -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-def support_menu_kb() -> InlineKeyboardMarkup:
+def support_menu_kb(lang: str = 'ru') -> InlineKeyboardMarkup:
+    from app.services.support_language import text
     b = InlineKeyboardBuilder()
-    b.button(text="📝 Создать обращение", callback_data="t:create")
-    b.button(text="📂 Мои обращения", callback_data="t:list:0")
-    b.button(text="❓ Частые вопросы", callback_data="t:faq")
-    b.button(text="📖 Инструкция", callback_data="t:guide")
-    b.button(text="⬅️ Назад", callback_data="m:menu")
+    for label, callback in zip(text(lang, 'menu_buttons'), ('t:create', 't:list:0', 't:faq', 't:guide', 'm:menu')):
+        b.button(text=label, callback_data=callback)
     b.adjust(1, 2, 1, 1)
     return b.as_markup()
 
@@ -247,13 +245,12 @@ def ticket_view_kb(number: int, status: str, reopen: bool, can_rate: bool) -> In
     return b.as_markup()
 
 
-def category_kb() -> InlineKeyboardMarkup:
-    from app.services.support import CATEGORY_LABELS
-
+def category_kb(lang: str = 'ru') -> InlineKeyboardMarkup:
+    from app.services.support_language import categories, text
     b = InlineKeyboardBuilder()
-    for slug, label in CATEGORY_LABELS.items():
+    for slug, label in categories(lang).items():
         b.button(text=label, callback_data=f"t:cat:{slug}")
-    b.button(text="❌ Отмена", callback_data="m:support")
+    b.button(text=text(lang, 'cancel'), callback_data="t:cancel")
     b.adjust(1)
     return b.as_markup()
 
@@ -286,7 +283,8 @@ def limits_kb() -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-def planned_feature_kb() -> InlineKeyboardMarkup:
+def planned_feature_kb(lang: str = 'ru') -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
-    b.button(text="🏠 Главное меню", callback_data="m:menu")
+    label = {'ru': '🏠 Главное меню', 'en': '🏠 Main menu', 'kk': '🏠 Басты мәзір'}.get(lang, '🏠 Главное меню')
+    b.button(text=label, callback_data="m:menu")
     return b.as_markup()
