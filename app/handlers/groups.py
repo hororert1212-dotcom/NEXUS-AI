@@ -397,7 +397,7 @@ async def group_message(message: Message, session=None, user: Optional[User] = N
                 message,
                 lambda on_reserved, on_delta, on_estimate: chat_service.handle_text(
                     session, user, settings, prompt, kind="group_chat", preferred_slug=selected_model.slug if selected_model else None,
-                    dialog_override=dialog, stateless_messages=stateless_messages, system_hint=hint,
+                    dialog_override=dialog, stateless_messages=stateless_messages, system_hint=hint, persona_key=group_persona,
                     max_tokens=max_tokens, payer_id=payer, require_preferred=bool(selected_model),
                     on_reserved=on_reserved, on_delta=on_delta, on_estimate=on_estimate,
                     cancel_event=cancel_event,

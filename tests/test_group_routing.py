@@ -149,6 +149,8 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
             texts = [m.content for m in fake.calls[-1][1] if m.role == 'system']
             assert any(personas.instruction('bold') in text for text in texts)
             assert not any(personas.instruction('poet') in text for text in texts)
+            from app.ai import history as ai_history
+            assert texts[0] == ai_history.BOLD_SYSTEM_PROMPT
             # Полное меню для участников, доступное без команд.
             footer = bot.session.messages[-1]
             assert any(b.callback_data == 'g:menu:home' for row in footer.reply_markup.inline_keyboard for b in row)

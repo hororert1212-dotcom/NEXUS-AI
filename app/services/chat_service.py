@@ -132,6 +132,7 @@ async def handle_text(
     stateless_messages: Optional[list[ChatMessage]] = None,
     require_preferred: bool = False,
     system_hint: Optional[str] = None,
+    persona_key: Optional[str] = None,
     cancel_event: Optional[asyncio.Event] = None,
     total_timeout: Optional[float] = None,
 ) -> ChatOutcome:
@@ -198,10 +199,12 @@ async def handle_text(
         messages = list(stateless_messages)
     if kind == "chat" and dialog_override is None:
         from app.services import personas
-        persona = await personas.get(session, 'private', user.telegram_id)
-        persona_hint = personas.instruction(persona)
+        persona_key = await personas.get(session, 'private', user.telegram_id)
+        persona_hint = personas.instruction(persona_key)
         if persona_hint:
             system_hint = (system_hint + " " if system_hint else "") + persona_hint
+    if persona_key == 'bold' and messages and messages[0].role == 'system' and messages[0].content == history.SYSTEM_PROMPT:
+        messages[0] = ChatMessage(role='system', content=history.BOLD_SYSTEM_PROMPT)
     if system_hint:
         messages.insert(1 if messages and messages[0].role == "system" else 0,
                         ChatMessage(role="system", content=system_hint[:1000]))
