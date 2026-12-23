@@ -61,8 +61,6 @@ function Update-Repository {
 
 try {
     Write-Host '=== NEXUS AI ==='
-    Update-Repository
-
     $setupInstalled = $false
     if (-not (Test-Path -LiteralPath $python)) {
         Write-Host 'Подготавливаю Python и зависимости...'
@@ -70,6 +68,19 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Не удалось подготовить окружение.' }
         $setupInstalled = $true
     }
+    # Снимок и выбор восстановления выполняются до изменения кода или миграций.
+    & $python (Join-Path $root 'scripts\windows_backup.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Резервное копирование не завершено; запуск остановлен.' }
+
+    $updateChoice = Read-Host 'Проверить обновления перед запуском? [Д/н]'
+    if ($updateChoice.Trim().ToLowerInvariant() -in @('', 'д', 'да', 'y', 'yes')) {
+        Update-Repository
+    } elseif ($updateChoice.Trim().ToLowerInvariant() -in @('н', 'нет', 'n', 'no')) {
+        Write-Host 'ℹ Запуск установленной версии без обновления проекта.'
+    } else {
+        throw 'Неизвестный ответ. Запуск отменён; введите Д или Н.'
+    }
+
     if (-not (Test-Path -LiteralPath $requirements)) {
         throw 'Не найден requirements.txt. Проверьте папку проекта.'
     }

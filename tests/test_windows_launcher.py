@@ -41,3 +41,11 @@ def test_desktop_shortcut_preserves_existing_files_and_uses_project_path():
     assert "$shortcut.WorkingDirectory = $root" in script
     assert 'while (Test-Path -LiteralPath $path)' in script
     assert 'Remove-Item' not in script and 'Move-Item' not in script
+
+
+def test_startup_backup_and_optional_update_are_before_bot():
+    script = (ROOT / 'scripts/windows-launch.ps1').read_text(encoding='utf-8-sig')
+    assert script.index("'scripts\\windows_backup.py'") < script.index('    $updateChoice = Read-Host')
+    assert script.index('    $updateChoice = Read-Host') < script.index("(Join-Path $root 'main.py')")
+    assert "'н', 'нет', 'n', 'no'" in script
+    assert "if ($LASTEXITCODE -ne 0) { throw 'Резервное копирование" in script

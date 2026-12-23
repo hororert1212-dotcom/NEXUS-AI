@@ -1,0 +1,89 @@
+"""Проверяем реальные снимки SQLite без Windows и без Telegram."""
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from scripts import windows_backup as backup
+
+
+def create_db(path: Path, value: str) -> None:
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE sample (text TEXT)')
+        db.execute('INSERT INTO sample VALUES (?)', (value,))
+
+
+def read_value(path: Path) -> str:
+    with sqlite3.connect(path) as db:
+        return db.execute('SELECT text FROM sample').fetchone()[0]
+
+
+def test_backup_is_consistent_with_uncheckpointed_wal_and_restores(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup, 'BACKUPS', tmp_path / 'backups')
+    path = tmp_path / 'live.db'
+    with sqlite3.connect(path) as live:
+        live.execute('PRAGMA journal_mode=WAL')
+        live.execute('PRAGMA wal_autocheckpoint=0')
+        live.execute('CREATE TABLE sample (text TEXT)')
+        live.execute("INSERT INTO sample VALUES ('данные из WAL')")
+        live.commit()
+        copy = backup.snapshot(path)
+        live.execute("UPDATE sample SET text='новые данные'")
+        live.commit()
+    assert read_value(copy) == 'данные из WAL'
+    before = backup.snapshot(path)
+    backup.restore(path, copy)
+    assert read_value(path) == 'данные из WAL'
+    assert read_value(before) == 'новые данные'
+
+
+def test_invalid_backup_does_not_modify_current_db(tmp_path):
+    db, invalid = tmp_path / 'live.db', tmp_path / 'broken.db'
+    create_db(db, 'safe')
+    invalid.write_text('not sqlite')
+    with pytest.raises(sqlite3.DatabaseError):
+        backup.restore(db, invalid)
+    assert read_value(db) == 'safe'
+
+
+def test_database_url_respects_env_and_rejects_other_backends(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup, 'ROOT', tmp_path)
+    (tmp_path / '.env').write_text('DATABASE_URL=sqlite+aiosqlite:///./data/custom.db\n')
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    assert backup.database_path() == (tmp_path / 'data/custom.db').resolve()
+    monkeypatch.setenv('DATABASE_URL', 'postgresql://localhost/nexus')
+    with pytest.raises(ValueError, match='SQLite'):
+        backup.database_path()
+
+
+def test_user_can_cancel_restore_and_keep_automatic_backup(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup, 'ROOT', tmp_path)
+    monkeypatch.setattr(backup, 'BACKUPS', tmp_path / 'backups')
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    (tmp_path / 'data').mkdir()
+    db = tmp_path / 'data/nexus.db'
+    create_db(db, 'current')
+    answers = iter(['1', 'нет'])
+    monkeypatch.setattr('builtins.input', lambda _: next(answers))
+    assert backup.main() == 0
+    assert read_value(db) == 'current'
+    assert len(list((tmp_path / 'backups').glob('*.db'))) == 1
+
+
+def test_confirm_restore_preserves_pre_restore_data(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup, 'ROOT', tmp_path)
+    monkeypatch.setattr(backup, 'BACKUPS', tmp_path / 'backups')
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    (tmp_path / 'data').mkdir()
+    db = tmp_path / 'data/nexus.db'
+    create_db(db, 'старое')
+    old = backup.snapshot(db)
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE sample SET text='текущее'")
+    # Автоматический снимок создаётся первым в списке, старый — вторым.
+    answers = iter(['2', 'ВОССТАНОВИТЬ'])
+    monkeypatch.setattr('builtins.input', lambda _: next(answers))
+    assert backup.main() == 0
+    assert read_value(db) == 'старое'
+    assert read_value(old) == 'старое'
+    assert any(read_value(item) == 'текущее' for item in backup.BACKUPS.glob('*.db'))
