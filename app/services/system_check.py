@@ -38,7 +38,7 @@ async def run_check(session, settings, bot, actor_id: int) -> str:
         lines.append('⚠️ Ресурсы: нет данных')
     try:
         queue = task_queue.stats()
-        lines.append(f"ℹ️ Очередь: ожидают {queue['queue_size']}, активных {queue['active']}; работоспособность задач не проверялась")
+        lines.append(f"ℹ️ Очередь: ожидают {queue['queue_size']}, активных {queue['active']}; очередь к генерациям пока не подключена, задачи не проверялись")
     except Exception:
         lines.append('⚠️ Очередь: не удалось получить состояние')
     try:

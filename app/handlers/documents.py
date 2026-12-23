@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
+from html import escape
 from typing import TYPE_CHECKING, Optional
 
 from aiogram import F, Router
@@ -31,7 +33,8 @@ logger = logging.getLogger(__name__)
 router = Router(name="documents")
 
 TTL_S = 900  # документ хранится в памяти 15 минут
-_pending: dict[int, dict] = {}
+_pending: dict[tuple[int, int], dict] = {}
+MAX_PENDING = 256
 
 DOC_ACTION_PROMPTS: dict[str, str] = {
     "summary": "Сделай краткое содержание документа (5–10 ключевых пунктов).",
@@ -49,17 +52,29 @@ DOC_ACTION_PROMPTS: dict[str, str] = {
 # пользователь вводит поисковый запрос.
 
 
-def _store(user_id: int, payload: dict) -> None:
-    payload["ts"] = time.time()
-    _pending[user_id] = payload
+def _store(user_id: int, chat_id: int, payload: dict) -> None:
+    """Изоляция личного документа от других чатов и ограниченный срок хранения."""
+    key = (chat_id, user_id)
+    payload["ts"] = time.monotonic()
+    if key not in _pending and len(_pending) >= MAX_PENDING:
+        oldest = min(_pending, key=lambda item: _pending[item]["ts"])
+        _pending.pop(oldest, None)
+    _pending[key] = payload
+    stamp = payload["ts"]
+    def expire():
+        current = _pending.get(key)
+        if current is not None and current.get("ts") == stamp:
+            _pending.pop(key, None)
+    asyncio.get_running_loop().call_later(TTL_S, expire)
 
 
-def _get(user_id: int) -> Optional[dict]:
-    item = _pending.get(user_id)
+def _get(user_id: int, chat_id: int) -> Optional[dict]:
+    key = (chat_id, user_id)
+    item = _pending.get(key)
     if item is None:
         return None
-    if time.time() - item.get("ts", 0) > TTL_S:
-        _pending.pop(user_id, None)
+    if time.monotonic() - item.get("ts", 0) > TTL_S:
+        _pending.pop(key, None)
         return None
     return item
 
@@ -72,7 +87,7 @@ async def _run_doc_action(
     prompt: str,
     category: str = "docs",
 ) -> None:
-    item = _get(user.telegram_id)
+    item = _get(user.telegram_id, target.chat.id)
     if item is None:
         await target.answer(
             "📄 Документ не найден (устарел). Отправьте файл заново."
@@ -90,7 +105,7 @@ async def _run_doc_action(
         target,
         lambda on_reserved: chat_service.handle_text(
             session, user, settings, context, kind="doc", category=category,
-            max_user_text=settings.max_doc_chars + 500, on_reserved=on_reserved,
+            max_user_text=len(context), on_reserved=on_reserved,
         ),
         format_charge=lambda amount: format_charge(session, user.telegram_id, amount),
         lang=await interface_language(session, user.telegram_id),
@@ -128,7 +143,7 @@ async def on_document(
     supported = files_utils.TEXT_EXTENSIONS | files_utils.DOC_EXTENSIONS
     if ext and ext not in supported:
         await message.answer(
-            f"🚫 Формат {ext} не поддерживается.\n"
+            f"🚫 Формат {escape(ext)} не поддерживается.\n"
             "Доступны: PDF, TXT, DOCX, CSV, XLSX, JSON, исходный код."
         )
         return
@@ -138,7 +153,7 @@ async def on_document(
         path = await files_utils.download_to_temp(
             message.bot, document.file_id, filename, settings
         )
-        raw_text = files_utils.extract_text(path, filename)
+        raw_text = files_utils.extract_text(path, filename, settings.max_doc_chars)
         text = files_utils.validate_extracted(raw_text, settings)
         if not text.strip():
             await message.answer("📄 Не удалось извлечь текст из файла.")
@@ -156,7 +171,7 @@ async def on_document(
     finally:
         files_utils.cleanup(path)
 
-    _store(user.telegram_id, {"name": filename, "text": text})
+    _store(user.telegram_id, message.chat.id, {"name": filename, "text": text})
 
     caption = (message.caption or "").strip()
     if caption:
@@ -167,7 +182,7 @@ async def on_document(
             message,
             lambda on_reserved: chat_service.handle_text(
                 session, user, settings, context, kind="doc", category="docs",
-                max_user_text=settings.max_doc_chars + 500, on_reserved=on_reserved,
+                max_user_text=len(context), on_reserved=on_reserved,
             ),
             format_charge=lambda amount: format_charge(session, user.telegram_id, amount),
             lang=await interface_language(session, user.telegram_id),
@@ -186,9 +201,9 @@ async def on_document(
 
     preview = text[:200].replace("\n", " ")
     await message.answer(
-        f"📄 <b>{filename}</b>\n"
+        f"📄 <b>{escape(filename)}</b>\n"
         f"Размер текста: {len(text):,} симв.\n"
-        f"Превью: {preview}…\n\n"
+        f"Превью: {escape(preview)}…\n\n"
         "Что сделать с документом?",
         reply_markup=doc_actions_kb(),
     )
@@ -202,7 +217,7 @@ async def cb_doc_action(
     settings: Settings,
 ) -> None:
     action = callback.data.split(":", 1)[1]
-    if _get(user.telegram_id) is None:
+    if _get(user.telegram_id, callback.message.chat.id) is None:
         await callback.answer(
             "Документ не найден — отправьте файл заново", show_alert=True
         )
@@ -215,7 +230,7 @@ async def cb_doc_action(
 
 @router.callback_query(F.data == "doc:ask")
 async def cb_doc_ask(callback: CallbackQuery, state: FSMContext) -> None:
-    if _get(callback.from_user.id) is None:
+    if _get(callback.from_user.id, callback.message.chat.id) is None:
         await callback.answer(
             "Документ не найден — отправьте файл заново", show_alert=True
         )
@@ -229,7 +244,7 @@ async def cb_doc_ask(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(F.data == "doc:search")
 async def cb_doc_search(callback: CallbackQuery, state: FSMContext) -> None:
-    if _get(callback.from_user.id) is None:
+    if _get(callback.from_user.id, callback.message.chat.id) is None:
         await callback.answer(
             "Документ не найден — отправьте файл заново", show_alert=True
         )

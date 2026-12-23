@@ -104,7 +104,9 @@ async def user_stats(session: "AsyncSession") -> dict:
         return int((await session.execute(stmt)).scalar() or 0)
 
     total = await count_since(None)
-    new_today = await count_since(datetime(now.year, now.month, now.day))
+    new_today = int((await session.execute(
+        select(func.count(User.telegram_id)).where(User.created_at >= datetime(now.year, now.month, now.day))
+    )).scalar() or 0)
     return {
         "total": total,
         "active_5m": await count_since(now - timedelta(minutes=5)),

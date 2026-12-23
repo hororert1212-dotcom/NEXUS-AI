@@ -88,7 +88,7 @@ async def monitoring_text(session: "AsyncSession") -> str:
         f"Ошибок: {req['errors_24h']}",
         f"Среднее время ответа: {_nd(req['avg_latency_ms'])} мс",
         f"Медиана: {_nd(lat['median_ms'])} мс · P95: {_nd(lat['p95_ms'])} мс",
-        f"Очередь: {queue['queue_size']} · активных: {queue['active']}"
+        f"Очередь (к генерациям пока не подключена): {queue['queue_size']} · активных: {queue['active']}"
         f"/{queue['max_concurrent']}",
         f"Обращений в работе: {data['pending_tickets']}",
     ]
