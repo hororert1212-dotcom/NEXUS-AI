@@ -42,3 +42,25 @@ async def choose(session, scope: str, subject_id: int, persona: str, actor_id: i
 
 def instruction(persona: str) -> str:
     return PERSONAS.get(persona, PERSONAS['normal'])[1]
+
+
+def _member_key(chat_id: int, user_id: int) -> str:
+    if not isinstance(chat_id, int) or chat_id >= 0 or not isinstance(user_id, int) or user_id <= 0:
+        raise ValueError('Некорректная группа или участник')
+    return f'persona:member:{chat_id}:{user_id}'
+
+
+async def get_member(session, chat_id: int, user_id: int) -> str:
+    value = await get_str(session, _member_key(chat_id, user_id), 'inherit')
+    return value if value == 'inherit' or value in PERSONAS else 'inherit'
+
+
+async def choose_member(session, chat_id: int, user_id: int, persona: str) -> None:
+    if persona != 'inherit' and persona not in PERSONAS:
+        raise ValueError('Неизвестный персонаж')
+    await set_value(session, _member_key(chat_id, user_id), persona, updated_by=user_id)
+
+
+async def effective_group(session, chat_id: int, user_id: int) -> str:
+    personal = await get_member(session, chat_id, user_id)
+    return await get(session, 'group', chat_id) if personal == 'inherit' else personal

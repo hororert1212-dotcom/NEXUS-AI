@@ -68,3 +68,47 @@ async def test_private_menu_switch_clears_pending_image_input(session, user_fact
     await ui.select(callback, session, user, state)
     state.clear.assert_awaited_once()
     assert await personas.get(session, 'private', user.telegram_id) == 'kind'
+
+
+async def test_per_group_member_persona_inherits_or_overrides(session, user_factory):
+    alice = await user_factory(user_id=99101)
+    bob = await user_factory(user_id=99102)
+    group_a, group_b = -100101, -100102
+    await personas.choose(session, 'group', group_a, 'poet', alice.telegram_id)
+    await personas.choose(session, 'group', group_b, 'comedian', alice.telegram_id)
+    assert await personas.effective_group(session, group_a, alice.telegram_id) == 'poet'
+    await personas.choose_member(session, group_a, alice.telegram_id, 'bold')
+    assert await personas.effective_group(session, group_a, alice.telegram_id) == 'bold'
+    assert await personas.effective_group(session, group_a, bob.telegram_id) == 'poet'
+    assert await personas.effective_group(session, group_b, alice.telegram_id) == 'comedian'
+    assert await personas.get(session, 'private', alice.telegram_id) == 'normal'
+    await personas.choose(session, 'group', group_a, 'kind', alice.telegram_id)
+    assert await personas.effective_group(session, group_a, alice.telegram_id) == 'bold'
+    await personas.choose_member(session, group_a, alice.telegram_id, 'inherit')
+    assert await personas.effective_group(session, group_a, alice.telegram_id) == 'kind'
+    with pytest.raises(ValueError):
+        await personas.choose_member(session, group_a, alice.telegram_id, 'hacked')
+
+
+async def test_member_menu_is_bound_to_author_chat_and_expires(session, user_factory, monkeypatch):
+    import time
+    alice = await user_factory(user_id=99103)
+    bob = await user_factory(user_id=99104)
+    message = SimpleNamespace(chat=SimpleNamespace(id=-100103), edit_text=AsyncMock(), answer=AsyncMock())
+    token = groups._new_member_persona_token(message.chat.id, alice.telegram_id)
+    callback = SimpleNamespace(message=message, data='g:mychar:' + token + ':bold', answer=AsyncMock())
+    await groups.group_member_persona_select(callback, session, bob)
+    assert callback.answer.await_args.kwargs['show_alert']
+    assert await personas.get_member(session, message.chat.id, bob.telegram_id) == 'inherit'
+    other_message = SimpleNamespace(chat=SimpleNamespace(id=-100104), edit_text=AsyncMock(), answer=AsyncMock())
+    callback.message = other_message
+    await groups.group_member_persona_select(callback, session, alice)
+    assert await personas.get_member(session, other_message.chat.id, alice.telegram_id) == 'inherit'
+    callback.message = message
+    await groups.group_member_persona_select(callback, session, alice)
+    assert await personas.get_member(session, message.chat.id, alice.telegram_id) == 'bold'
+    groups._member_persona_menus[token] = (message.chat.id, alice.telegram_id, time.monotonic() - 1)
+    callback.data = 'g:mychar:' + token + ':kind'
+    await groups.group_member_persona_select(callback, session, alice)
+    assert 'истекло' in callback.answer.await_args.args[0]
+    assert await personas.get_member(session, message.chat.id, alice.telegram_id) == 'bold'

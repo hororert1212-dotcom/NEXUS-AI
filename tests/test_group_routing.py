@@ -122,6 +122,33 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
             async with create_session() as session:
                 stats = (await session.execute(select(RequestStat).where(RequestStat.kind == 'group_chat'))).scalars().all()
                 assert len(stats) == 1 and stats[0].credits > 0
+            # Обычный участник открывает личный характер для этой группы.
+            member = User(id=123456, is_bot=False, first_name='Member')
+            member_start = Message(message_id=250, date=datetime.now(timezone.utc), chat=Chat(id=member.id, type='private'), from_user=member, text='/start')
+            await dp.feed_update(bot, Update(update_id=510, message=member_start), settings=settings)
+            async with create_session() as session:
+                member_db = await session.get(DBUser, member.id)
+                member_db.credits = Decimal('1000')
+                await session.commit()
+            mycmd = Message(message_id=251, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=member, text='/my_character@TestBot')
+            await dp.feed_update(bot, Update(update_id=511, message=mycmd), settings=settings)
+            mymenu = bot.session.messages[-1]
+            mybutton = next(b for row in mymenu.reply_markup.inline_keyboard for b in row if b.callback_data.endswith(':bold'))
+            wrong = CallbackQuery(id='other-person-menu', from_user=author, chat_instance='group', message=mymenu, data=mybutton.callback_data)
+            await dp.feed_update(bot, Update(update_id=512, callback_query=wrong), settings=settings)
+            async with create_session() as session:
+                assert await personas.get_member(session, -100123, author.id) == 'inherit'
+            mine = CallbackQuery(id='my-persona', from_user=member, chat_instance='group', message=mymenu, data=mybutton.callback_data)
+            await dp.feed_update(bot, Update(update_id=513, callback_query=mine), settings=settings)
+            async with create_session() as session:
+                assert await personas.get_member(session, -100123, member.id) == 'bold'
+                assert await personas.get_member(session, -100124, member.id) == 'inherit'
+                assert await personas.get(session, 'group', -100123) == 'poet'
+            member_question = Message(message_id=252, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=member, text='/ai@TestBot привет')
+            await dp.feed_update(bot, Update(update_id=514, message=member_question), settings=settings)
+            texts = [m.content for m in fake.calls[-1][1] if m.role == 'system']
+            assert any(personas.instruction('bold') in text for text in texts)
+            assert not any(personas.instruction('poet') in text for text in texts)
             # Проверяем команду и кнопки через реальный dispatcher, включая повторную проверку прав.
             from app.database.models import TrackedBotMessage
             async with create_session() as session:
