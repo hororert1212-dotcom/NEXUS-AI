@@ -303,3 +303,65 @@ async def test_nonowner_cannot_reconcile(session, user_factory, settings, monkey
     await session.refresh(owner)
     assert owner.credits == 80
     ui._reconcile_pending.pop(uid, None)
+
+
+async def test_telegram_url_rejected_then_uploads_original(session, user_factory, monkeypatch):
+    from decimal import Decimal
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import SendPhoto
+    from aiogram.types import BufferedInputFile
+    user = await user_factory(user_id=92211)
+    job = SimpleNamespace(status='settled', actual_nc=Decimal('20'), reserved_nc=Decimal('50'), provider_id='gen_123')
+    error = TelegramBadRequest(method=SendPhoto(chat_id=1, photo='url'), message='failed to get HTTP URL content')
+    message = SimpleNamespace(answer_photo=AsyncMock(side_effect=[error, None]), answer_document=AsyncMock(), answer=AsyncMock())
+    download = AsyncMock(return_value=(b'\x89PNG\r\n\x1a\ncontent', 'png'))
+    monkeypatch.setattr(ui, '_download_image_for_telegram', download)
+    generate = AsyncMock()
+    monkeypatch.setattr(ui.polza_image, 'start', generate)
+    url = 'https://storage.polza.ai/result.png'
+    await ui.show_result(message, session, user.telegram_id, 'b' * 32, 'completed', url, job)
+    assert message.answer_photo.await_count == 2
+    assert isinstance(message.answer_photo.await_args.kwargs['photo'], BufferedInputFile)
+    assert 'Списано:' in message.answer_photo.await_args.kwargs['caption']
+    message.answer.assert_not_awaited()
+    message.answer_document.assert_not_awaited()
+    generate.assert_not_awaited()
+    download.assert_awaited_once_with(url)
+
+
+async def test_telegram_photo_rejected_then_document(session, user_factory, monkeypatch):
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import SendPhoto
+    user = await user_factory(user_id=92212)
+    error = TelegramBadRequest(method=SendPhoto(chat_id=1, photo='url'), message='invalid photo')
+    message = SimpleNamespace(answer_photo=AsyncMock(side_effect=error), answer_document=AsyncMock(), answer=AsyncMock())
+    monkeypatch.setattr(ui, '_download_image_for_telegram', AsyncMock(return_value=(b'\xff\xd8\xffx', 'jpg')))
+    await ui.show_result(message, session, user.telegram_id, 'c' * 32, 'completed', 'https://storage.polza.ai/a.jpg')
+    assert message.answer_photo.await_count == 2
+    message.answer_document.assert_awaited_once()
+    message.answer.assert_not_awaited()
+
+
+async def test_image_download_is_bounded_and_disallows_redirects_and_other_hosts(monkeypatch):
+    import httpx
+    requests = []
+    real_client = httpx.AsyncClient
+    def handler(request):
+        requests.append(request)
+        if request.url.path == '/redirect':
+            return httpx.Response(302, headers={'location': 'http://127.0.0.1/'})
+        if request.url.path == '/large':
+            return httpx.Response(200, headers={'content-length': str(21 * 1024 * 1024)}, content=b'abc')
+        if request.url.path == '/html':
+            return httpx.Response(200, content=b'<html>')
+        return httpx.Response(200, content=b'\x89PNG\r\n\x1a\nimage')
+    monkeypatch.setattr(ui.httpx, 'AsyncClient', lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
+    assert await ui._download_image_for_telegram('https://storage.polza.ai/img') == (b'\x89PNG\r\n\x1a\nimage', 'png')
+    assert await ui._download_image_for_telegram('https://storage.polza.ai/redirect') is None
+    assert await ui._download_image_for_telegram('https://storage.polza.ai/large') is None
+    assert await ui._download_image_for_telegram('https://storage.polza.ai/html') is None
+    before = len(requests)
+    for url in ('http://storage.polza.ai/x', 'https://evil.polza.ai/x', 'https://storage.polza.ai.evil.invalid/x', 'https://user@storage.polza.ai/x'):
+        assert await ui._download_image_for_telegram(url) is None
+    assert len(requests) == before
+    assert all('authorization' not in request.headers for request in requests)

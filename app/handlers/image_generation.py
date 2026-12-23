@@ -9,6 +9,9 @@ from html import escape
 from types import SimpleNamespace
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import BufferedInputFile
+import httpx
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -349,6 +352,43 @@ async def image_start(callback: CallbackQuery, session, user, settings):
 
 
 
+async def _download_image_for_telegram(url):
+    """Без ключа, редиректов и прокси; только известное хранилище Polza, до 20 МиБ."""
+    from urllib.parse import urlsplit
+    try:
+        parsed = urlsplit(url)
+        if (parsed.scheme != 'https' or parsed.hostname != 'storage.polza.ai'
+                or parsed.port not in (None, 443) or parsed.username is not None or parsed.password is not None):
+            return None
+    except (TypeError, ValueError):
+        return None
+    data = bytearray()
+    try:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False) as client:
+            async with client.stream('GET', url) as response:
+                response.raise_for_status()
+                if response.status_code != 200:
+                    return None
+                length = response.headers.get('content-length')
+                if length is not None and (not length.isdecimal() or int(length) > 20 * 1024 * 1024):
+                    return None
+                async for chunk in response.aiter_bytes():
+                    data.extend(chunk)
+                    if len(data) > 20 * 1024 * 1024:
+                        return None
+    except (httpx.HTTPError, ValueError):
+        return None
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):
+        ext = 'png'
+    elif data.startswith(b'\xff\xd8\xff'):
+        ext = 'jpg'
+    elif data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        ext = 'webp'
+    else:
+        return None
+    return bytes(data), ext
+
+
 async def show_result(message, session, user_id, job_id, status, url, job=None):
     """Показывает только учтённую сумму; резерв не выдаётся за стоимость."""
     texts = {
@@ -394,9 +434,33 @@ async def show_result(message, session, user_id, job_id, status, url, job=None):
             try:
                 await message.answer_photo(photo=url, caption=text, reply_markup=result_kb(job_id), parse_mode='HTML')
                 return
-            except Exception:
-                # Telegram может не загрузить URL или отклонить формат. Не повторяем генерацию.
+            except TelegramBadRequest:
+                # Только явный отказ Telegram: при сетевом обрыве доставка могла состояться.
+                downloaded = await _download_image_for_telegram(url)
+                if downloaded is not None:
+                    contents, ext = downloaded
+                    upload = BufferedInputFile(contents, filename='image.' + ext)
+                    if len(contents) <= 10 * 1024 * 1024:
+                        try:
+                            await message.answer_photo(photo=upload, caption=text, reply_markup=result_kb(job_id), parse_mode='HTML')
+                            return
+                        except TelegramBadRequest:
+                            pass
+                        except Exception:
+                            await message.answer(text + '\n\n⚠️ Результат отправки файла неизвестен. Проверьте чат, прежде чем повторять.', reply_markup=result_kb(job_id), parse_mode='HTML')
+                            return
+                    try:
+                        await message.answer_document(document=BufferedInputFile(contents, filename='image.' + ext), caption=text, reply_markup=result_kb(job_id), parse_mode='HTML')
+                        return
+                    except TelegramBadRequest:
+                        pass
+                    except Exception:
+                        await message.answer(text + '\n\n⚠️ Результат отправки документа неизвестен. Проверьте чат, прежде чем повторять.', reply_markup=result_kb(job_id), parse_mode='HTML')
+                        return
                 text += f'\n\nНе удалось отправить фото в Telegram. <a href="{escape(url, quote=True)}">Открыть изображение</a>'
+            except Exception:
+                # Неизвестный результат доставки: автоматическая повторная отправка опасна дубликатом.
+                text += f'\n\n⚠️ Результат отправки в Telegram неизвестен. Проверьте чат. <a href="{escape(url, quote=True)}">Открыть изображение</a>'
         await message.answer(text, reply_markup=result_kb(job_id), parse_mode='HTML')
 
 
@@ -410,6 +474,9 @@ class _ChatTarget:
 
     async def answer_photo(self, **kwargs):
         return await self.bot.send_photo(self.chat_id, **kwargs)
+
+    async def answer_document(self, **kwargs):
+        return await self.bot.send_document(self.chat_id, **kwargs)
 
 
 def start_tracking(bot, chat_id, user_id, settings, job_id):
