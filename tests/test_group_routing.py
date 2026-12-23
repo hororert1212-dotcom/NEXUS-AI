@@ -270,6 +270,96 @@ def test_private_start_group_chat_and_duel_router(tmp_path):
                 assert await archive_search(session, -100123, 'память выключена вопрос') == []
                 (await session.get(GroupPreferences, member.id)).memory_enabled = True
                 await session.commit()
+            # Общий разговор: оба явно соглашаются, личная история не переносится.
+            from app.database.models import GroupSettings
+            async with create_session() as session:
+                config = await session.get(GroupSettings, -100123)
+                if not config:
+                    config = GroupSettings(chat_id=-100123, response_mode='mention', payer_mode='owner')
+                    session.add(config)
+                else:
+                    config.payer_mode = 'owner'
+                await session.commit()
+            new_shared = CallbackQuery(id='shared-new', from_user=member, chat_instance='group', message=group_main, data='g:shared:new')
+            await dp.feed_update(bot, Update(update_id=5300, callback_query=new_shared), settings=settings)
+            invite = bot.session.messages[-1]
+            assert 'каждого участника списывается' in invite.text
+            confirm_data = next(b.callback_data for row in invite.reply_markup.inline_keyboard for b in row if (b.callback_data or '').startswith('g:shared:confirm:'))
+            token = confirm_data.rsplit(':', 1)[-1]
+            bad_join = CallbackQuery(id='before-confirm', from_user=author, chat_instance='group', message=invite, data='g:shared:join:' + token)
+            await dp.feed_update(bot, Update(update_id=5301, callback_query=bad_join), settings=settings)
+            assert 'ещё не подтвердил' in (bot.session.callback_answers[-1] or '')
+            bad_confirm = CallbackQuery(id='foreign-confirm', from_user=author, chat_instance='group', message=invite, data=confirm_data)
+            await dp.feed_update(bot, Update(update_id=5302, callback_query=bad_confirm), settings=settings)
+            assert 'только автор' in (bot.session.callback_answers[-1] or '')
+            confirm_shared = CallbackQuery(id='own-confirm', from_user=member, chat_instance='group', message=invite, data=confirm_data)
+            await dp.feed_update(bot, Update(update_id=5303, callback_query=confirm_shared), settings=settings)
+            ready_invite = bot.session.messages[-1]
+            join = CallbackQuery(id='shared-join', from_user=author, chat_instance='group', message=ready_invite, data='g:shared:join:' + token)
+            await dp.feed_update(bot, Update(update_id=5304, callback_query=join), settings=settings)
+            from app.services import group_shared
+            shared = group_shared.active(-100123, member.id)
+            assert shared and group_shared.active(-100123, author.id) is shared
+            assert group_shared.active(-100124, member.id) is None
+            before_shared = len(fake.calls)
+            async with create_session() as session:
+                m_before = (await session.get(DBUser, member.id)).credits
+                o_before = (await session.get(DBUser, author.id)).credits
+            shared_first = Message(message_id=270, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=member, text='общая загадка 123')
+            await dp.feed_update(bot, Update(update_id=5305, message=shared_first), settings=settings)
+            assert len(fake.calls) == before_shared + 1
+            first_context = [m.content for m in fake.calls[-1][1]]
+            assert not any('тест вопроса из меню' in x for x in first_context)
+            assert any('общая загадка 123' in x and str(member.id) in x for x in first_context)
+            assert any('общий разговор двух участников' in x for x in first_context)
+            async with create_session() as session:
+                assert (await session.get(DBUser, member.id)).credits < m_before
+                assert (await session.get(DBUser, author.id)).credits == o_before
+            shared_second = Message(message_id=271, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=author, text='помнишь загадку?')
+            await dp.feed_update(bot, Update(update_id=5306, message=shared_second), settings=settings)
+            assert len(fake.calls) == before_shared + 2
+            second_context = [m.content for m in fake.calls[-1][1]]
+            assert any('общая загадка 123' in x and str(member.id) in x for x in second_context)
+            assert any('помнишь загадку?' in x and str(author.id) in x for x in second_context)
+            async with create_session() as session:
+                assert (await session.get(DBUser, author.id)).credits < o_before
+                assert len(await archive_search(session, -100123, 'общая загадка 123')) == 1
+                assert len(await archive_search(session, -100123, 'помнишь загадку?')) == 1
+            # Одновременные запросы двух участников идут последовательно и видят предыдущую реплику.
+            entered, release = asyncio.Event(), asyncio.Event()
+            class SequentialAI:
+                def __init__(self): self.calls = []
+                async def chat(self, model, messages, **kwargs):
+                    self.calls.append((model, messages))
+                    if len(self.calls) == 1:
+                        entered.set()
+                        await release.wait()
+                    return ChatResult(text='Общий ответ', usage=Usage(tokens_in=20, tokens_out=10), latency_ms=10)
+            seq = SequentialAI()
+            registry.get_adapter = lambda *args: seq
+            msg_a = Message(message_id=272, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=member, text='первая параллельная реплика')
+            msg_b = Message(message_id=273, date=datetime.now(timezone.utc), chat=Chat(id=-100123, type='supergroup'), from_user=author, text='вторая параллельная реплика')
+            pending_a = asyncio.create_task(dp.feed_update(bot, Update(update_id=53061, message=msg_a), settings=settings))
+            await asyncio.wait_for(entered.wait(), 5)
+            pending_b = asyncio.create_task(dp.feed_update(bot, Update(update_id=53062, message=msg_b), settings=settings))
+            await asyncio.sleep(0.05)
+            assert len(seq.calls) == 1
+            release.set()
+            await asyncio.wait_for(asyncio.gather(pending_a, pending_b), 5)
+            assert len(seq.calls) == 2
+            assert any('первая параллельная реплика' in m.content for m in seq.calls[1][1])
+            registry.get_adapter = lambda *args: fake
+            # Третий участник не может присоединиться или завершить чужой диалог.
+            third = User(id=789456, is_bot=False, first_name='Third')
+            bad_end = CallbackQuery(id='shared-foreign-end', from_user=third, chat_instance='group', message=ready_invite, data='g:shared:end:' + token)
+            await dp.feed_update(bot, Update(update_id=5307, callback_query=bad_end), settings=settings)
+            assert group_shared.active(-100123, member.id) is shared
+            end = CallbackQuery(id='shared-end', from_user=author, chat_instance='group', message=ready_invite, data='g:shared:end:' + token)
+            await dp.feed_update(bot, Update(update_id=5308, callback_query=end), settings=settings)
+            assert group_shared.active(-100123, member.id) is None and shared.turns == []
+            async with create_session() as session:
+                (await session.get(GroupSettings, -100123)).payer_mode = 'sender'
+                await session.commit()
             # Обычный участник ищет и листает общий архив кнопками.
             from app.services.group_archive import save as archive_save
             async with create_session() as session:

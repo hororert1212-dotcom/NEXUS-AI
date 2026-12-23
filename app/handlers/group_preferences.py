@@ -79,6 +79,9 @@ async def group_preferences_toggle(callback: CallbackQuery, session, user) -> No
         else:
             prefs.memory_enabled = not prefs.memory_enabled
         await session.commit()
+        if callback.data == 'gp:memory' and not prefs.memory_enabled:
+            from app.services import group_shared
+            group_shared.end_for_user(user.telegram_id)
     await callback.answer("Сохранено")
     await _show(callback, session, user)
 
@@ -157,7 +160,7 @@ async def group_preferences_clear_confirm(callback: CallbackQuery) -> None:
     await callback.answer()
     await _edit_message(callback,
         "Удалить вашу сохранённую историю бота и диалогов двух ИИ во всех группах? "
-        "Личные диалоги, балансы и настройки не изменятся. Сообщения в Telegram не удаляются; журнал списаний и метаданные запросов сохраняются.",
+        "Личные диалоги, балансы и настройки не изменятся. Общие диалоги с вашим участием завершатся. Сообщения в Telegram не удаляются; журнал списаний и метаданные запросов сохраняются.",
         InlineKeyboardMarkup(inline_keyboard=rows))
 
 
@@ -168,6 +171,11 @@ async def group_preferences_clear(callback: CallbackQuery, session, user) -> Non
         await callback.answer("Сначала дождитесь завершения групповых запросов.", show_alert=True)
         return
     async with lock:
+        from app.services import group_shared
+        if group_shared.has_inflight_for_user(user.telegram_id):
+            await callback.answer("Дождитесь завершения общего запроса обоих участников.", show_alert=True)
+            return
+        group_shared.end_for_user(user.telegram_id)
         await group_memory.clear_user_group_memory(session, user.telegram_id)
         await session.commit()
     await callback.answer("Групповая память очищена")

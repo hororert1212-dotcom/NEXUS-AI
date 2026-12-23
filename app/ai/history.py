@@ -65,6 +65,26 @@ async def switch_dialog(
     return dialog
 
 
+def trim_group_context(messages: list[ChatMessage], byte_limit: int = 6000, max_items: int = 8) -> list[ChatMessage]:
+    """Обрезает только старую групповую историю; системный и текущий запрос остаются целыми."""
+    if len(messages) < 3:
+        return messages
+    selected = []
+    remaining = byte_limit
+    for item in reversed(messages[1:-1][-max_items:]):
+        if not isinstance(item.content, str):
+            break
+        if remaining <= 0:
+            break
+        # Обрезаем лишь копию старой реплики, а не хранимый текст или новый вопрос.
+        content = item.content.encode('utf-8')[:min(1600, remaining)].decode('utf-8', errors='ignore')
+        if not content:
+            break
+        selected.append(ChatMessage(role=item.role, content=content))
+        remaining -= len(content.encode('utf-8'))
+    return [messages[0], *reversed(selected), messages[-1]]
+
+
 async def build_messages(
     session: "AsyncSession",
     dialog: Dialog,

@@ -192,6 +192,8 @@ async def handle_text(
             messages = await history.build_messages(
                 session, dialog, text[:max_user_text], settings.ai_max_history
             )
+            if kind == 'group_chat':
+                messages = history.trim_group_context(messages)
         else:
             messages = [ChatMessage(role="system", content=history.SYSTEM_PROMPT),
                         ChatMessage(role="user", content=text[:max_user_text])]

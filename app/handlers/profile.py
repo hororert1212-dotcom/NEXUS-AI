@@ -193,7 +193,7 @@ async def cb_delete_data(
     if callback.data == "p:deldata":
         text = (
             "🗑 <b>Удаление данных</b>\n\n"
-            "Будет удалена вся история ваших диалогов с нейросетями.\n"
+            "Будет удалена вся история ваших диалогов с нейросетями. Общие диалоги с вашим участием завершатся.\n"
             "Это действие нельзя отменить.\n\n"
             "Продолжить?"
         )
@@ -209,6 +209,11 @@ async def cb_delete_data(
         await callback.answer("Сначала дождитесь завершения групповых запросов.", show_alert=True)
         return
     async with lock:
+        from app.services import group_shared
+        if group_shared.has_inflight_for_user(user.telegram_id):
+            await callback.answer("Дождитесь завершения общего запроса обоих участников.", show_alert=True)
+            return
+        group_shared.end_for_user(user.telegram_id)
         removed = await dialogs_repo.delete_user_dialogs(session, user.telegram_id)
         await session.commit()
     await _edit(
