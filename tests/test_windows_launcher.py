@@ -30,3 +30,14 @@ def test_update_does_not_copy_over_config_or_database():
     script = (ROOT / "scripts/windows-launch.ps1").read_text(encoding="utf-8-sig")
     assert "Copy-Item" not in script
     assert "git merge --ff-only --no-overwrite-ignore" in script
+
+
+def test_desktop_shortcut_preserves_existing_files_and_uses_project_path():
+    launcher = (ROOT / 'create-desktop-shortcut.bat').read_text(encoding='utf-8')
+    script = (ROOT / 'scripts/create-desktop-shortcut.ps1').read_text(encoding='utf-8-sig')
+    assert 'create-desktop-shortcut.ps1' in launcher
+    assert "GetFolderPath('DesktopDirectory')" in script
+    assert "$shortcut.TargetPath = $target" in script
+    assert "$shortcut.WorkingDirectory = $root" in script
+    assert 'while (Test-Path -LiteralPath $path)' in script
+    assert 'Remove-Item' not in script and 'Move-Item' not in script
