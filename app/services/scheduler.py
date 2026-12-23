@@ -59,7 +59,10 @@ async def process_subscriptions(bot: "Bot", settings: Settings) -> None:
         )
         for sub in (await session.execute(stmt)).scalars():
             left = sub.expires_at - now
-            if left <= timedelta(hours=24) and not sub.notified_24h:
+            # Если осталось меньше трёх часов, не посылаем два уведомления подряд.
+            if left <= timedelta(hours=3):
+                sub.notified_24h = True
+            if timedelta(hours=3) < left <= timedelta(hours=24) and not sub.notified_24h:
                 sub.notified_24h = True
                 try:
                     await bot.send_message(
