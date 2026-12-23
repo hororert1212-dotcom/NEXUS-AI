@@ -5,7 +5,7 @@ from app.handlers import image_generation as ui
 
 
 def cb(data):
-    return SimpleNamespace(data=data, answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock(), answer_photo=AsyncMock(), bot=object(), chat=SimpleNamespace(id=12)))
+    return SimpleNamespace(data=data, answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock(), answer_photo=AsyncMock(), edit_text=AsyncMock(), edit_caption=AsyncMock(), bot=object(), chat=SimpleNamespace(id=12)))
 
 
 async def test_confirmation_is_single_use_and_does_not_leak_prompt(monkeypatch):
@@ -29,7 +29,7 @@ async def test_confirmation_is_single_use_and_does_not_leak_prompt(monkeypatch):
     assert ui.polza_image.start.await_args.args[3] == 'кот'
     assert ui.polza_image.start.await_args.kwargs['model_key'] == 'z'
     assert 'уже использовано' in callback.answer.await_args.args[0]
-    assert 'кот' not in callback.message.answer.await_args.args[0]
+    assert all('кот' not in call.args[0] for call in callback.message.edit_text.await_args_list)
 
 
 async def test_cancel_invalidates_confirmation(monkeypatch):
@@ -194,7 +194,7 @@ async def test_choose_each_model_with_separate_confirmation_and_no_substitution(
     await ui.image_model(selected, session, user, None)
     confirmed = ui._pending[user.telegram_id][0]
     assert confirmed != token
-    assert 'Seedream' in selected.message.answer.await_args.args[0]
+    assert 'Seedream' in selected.message.edit_text.await_args.args[0]
     changed = cb('ig:model:' + token + ':z')
     await ui.image_model(changed, session, user, None)
     assert ui._pending[user.telegram_id][3] == 'seed'
@@ -365,3 +365,54 @@ async def test_image_download_is_bounded_and_disallows_redirects_and_other_hosts
         assert await ui._download_image_for_telegram(url) is None
     assert len(requests) == before
     assert all('authorization' not in request.headers for request in requests)
+
+
+async def test_s3_polza_image_is_downloaded_without_credentials(monkeypatch):
+    import httpx
+    requests = []
+    real_client = httpx.AsyncClient
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, content=b'\x89PNG\r\n\x1a\nimage')
+    monkeypatch.setattr(ui.httpx, 'AsyncClient', lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+    assert await ui._download_image_for_telegram('https://s3.polza.ai/f/org/file.png') == (b'\x89PNG\r\n\x1a\nimage', 'png')
+    assert 'authorization' not in requests[0].headers
+
+
+async def test_repeated_status_from_photo_edits_caption_not_photo(session, user_factory, settings, monkeypatch):
+    from decimal import Decimal
+    user = await user_factory(user_id=settings.owner_id, credits='100')
+    job_id = '3' * 32
+    from app.services import media_billing
+    await media_billing.reserve(session, job_id=job_id, user_id=user.telegram_id, kind='image', amount=Decimal('20'))
+    await media_billing.mark_dispatching(session, job_id)
+    await media_billing.mark_processing(session, job_id, 'gen_123')
+    await media_billing.settle(session, job_id, Decimal('10'))
+    await session.commit()
+    monkeypatch.setattr(ui, '_owner_private', lambda *_: True)
+    check = AsyncMock(return_value=('settled', 'https://s3.polza.ai/f/image.png'))
+    monkeypatch.setattr(ui.polza_image, 'check', check)
+    callback = cb('ig:status:' + job_id)
+    callback.message.photo = ['already sent']
+    await ui.image_status(callback, session, user, settings)
+    await ui.image_status(callback, session, user, settings)
+    assert callback.message.edit_caption.await_count == 2
+    callback.message.answer_photo.assert_not_awaited()
+    callback.message.answer.assert_not_awaited()
+    assert 'Списано:' in callback.message.edit_caption.await_args.kwargs['caption']
+
+
+async def test_jobs_menu_one_message_with_job_buttons(session, user_factory, settings, monkeypatch):
+    from decimal import Decimal
+    from app.services import media_billing
+    user = await user_factory(user_id=settings.owner_id, credits='100')
+    for job_id in ('4' * 32, '5' * 32):
+        await media_billing.reserve(session, job_id=job_id, user_id=user.telegram_id, kind='image', amount=Decimal('20'))
+    await session.commit()
+    monkeypatch.setattr(ui, '_owner_private', lambda *_: True)
+    message = SimpleNamespace(answer=AsyncMock())
+    await ui.image_jobs(message, session, user, settings)
+    message.answer.assert_awaited_once()
+    assert '4' * 32 in message.answer.await_args.args[0] and '5' * 32 in message.answer.await_args.args[0]
+    buttons = [b.callback_data for row in message.answer.await_args.kwargs['reply_markup'].inline_keyboard for b in row]
+    assert set(buttons) == {'ig:status:' + '4'*32, 'ig:status:' + '5'*32}

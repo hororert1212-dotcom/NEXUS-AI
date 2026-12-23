@@ -102,7 +102,7 @@ def test_image_buttons_dispatch_through_real_router(tmp_path):
             assert any('Резерв создан' in text for text in bot.session.edits), bot.session.edits
             assert any('Ответ Polza получен' in text for text in bot.session.edits), bot.session.edits
             assert bot.session.photos == ['https://storage.polza.ai/test.png']
-            assert 'Списано' in bot.session.messages[-1].text
+            assert any('Списано' in m.text for m in bot.session.messages)
             async with create_session() as session:
                 jobs = (await session.execute(select(MediaBillingJob))).scalars().all()
                 assert len(jobs) == 1 and jobs[0].status == 'settled'

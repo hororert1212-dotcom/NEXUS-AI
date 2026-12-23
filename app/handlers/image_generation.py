@@ -42,6 +42,7 @@ def _owner_private(obj, user, settings):
 def result_kb(job_id):
     b = InlineKeyboardBuilder()
     b.button(text='🔄 Проверить результат', callback_data='ig:status:' + job_id)
+    b.button(text='📋 Все задания', callback_data='ig:jobs')
     b.button(text='🎨 Раздел изображений', callback_data='m:gen_photo')
     b.adjust(1)
     return b.as_markup()
@@ -160,14 +161,18 @@ async def _confirm_model(callback, session, user, pending, model, model_key):
     b.button(text='Отмена', callback_data='ig:cancel:' + confirm_token)
     b.adjust(1)
     await callback.answer()
-    await callback.message.answer(
+    text = (
         f'🎨 <b>{escape(model.label)}</b>\n\n'
         'Описание будет отправлено в Polza и её поставщику. '
         f'Резерв: {escape(reserve)}. Перед отправкой проверяется актуальный тариф выбранной модели. '
         'Автоматических повторов генерации нет. При обрыве или неизвестной стоимости резерв останется до ручной сверки. '
         'Стоимость у провайдера может отличаться; подтверждение действует до истечения срока выбора.\n\n'
-        '<b>Чтобы начать, нажмите кнопку «▶️ Подтвердить одно изображение» под этим сообщением.</b> Пока вы её не нажали, генерация не отправлена.',
-        reply_markup=b.as_markup(), parse_mode='HTML')
+        '<b>Чтобы начать, нажмите кнопку «▶️ Подтвердить одно изображение» под этим сообщением.</b> Пока вы её не нажали, генерация не отправлена.')
+    try:
+        await callback.message.edit_text(text, reply_markup=b.as_markup(), parse_mode='HTML')
+    except TelegramBadRequest as exc:
+        if 'message is not modified' not in str(exc).lower():
+            await callback.message.answer(text, reply_markup=b.as_markup(), parse_mode='HTML')
 
 
 @router.callback_query(F.data.regexp(r'^ig:catalog:[A-Za-z0-9_-]{16}:\d{1,4}$'))
@@ -226,8 +231,9 @@ async def image_catalog(callback: CallbackQuery, session, user, settings):
               'Запустить можно только модели с понятным тарифом и параметрами; остальные показаны без имитации работы.')
     try:
         await callback.message.edit_text(text, reply_markup=b.as_markup(), parse_mode='HTML')
-    except Exception:
-        await callback.message.answer(text, reply_markup=b.as_markup(), parse_mode='HTML')
+    except TelegramBadRequest as exc:
+        if 'message is not modified' not in str(exc).lower():
+            await callback.message.answer(text, reply_markup=b.as_markup(), parse_mode='HTML')
 
 
 @router.callback_query(F.data.regexp(r'^ig:(pick|unavailable):[A-Za-z0-9_-]{16}:\d{1,4}$'))
@@ -266,7 +272,7 @@ async def image_cancel(callback: CallbackQuery, user, settings):
     _catalogs.pop(user.telegram_id, None)
     _selected.pop(user.telegram_id, None)
     await callback.answer('Отменено. Запрос не отправлен.')
-    await callback.message.answer('Генерация отменена; новый запрос не отправлен.')
+    await callback.message.edit_text('Генерация отменена; новый запрос не отправлен.')
 
 
 @router.callback_query(F.data.regexp(r'^ig:start:[A-Za-z0-9_-]{16}$'))
@@ -300,14 +306,24 @@ async def image_start(callback: CallbackQuery, session, user, settings):
                 pass
             return
         try:
-            progress = await callback.message.answer(
+            await callback.message.edit_text(
                 '⏳ Проверяю ключ, цену, баланс и лимит. Запрос на генерацию пока не отправлен. '
                 'Это может занять до 30 секунд; повторно кнопку нажимать не нужно.')
+            progress = callback.message
         except Exception:
             # Без видимого статуса не запускаем потенциально платный запрос.
             return
 
+        error_note = None
+
         async def report(event, detail):
+            nonlocal error_note
+            if event == 'http_error':
+                error_note = f'Polza вернула HTTP {detail}.'
+            elif event == 'timeout':
+                error_note = 'При отправке в Polza истекло время ожидания.'
+            elif event == 'unknown':
+                error_note = 'Не удалось определить результат отправки в Polza.'
             messages = {
                 'dispatching': '⏳ Резерв создан. Отправляю запрос в Polza; не нажимайте повторно. Статус также доступен через /image_jobs.',
                 'http_error': f'⚠️ Polza вернула HTTP {detail}. Результат и резерв требуют сверки; не повторяйте запрос вслепую. /image_jobs',
@@ -322,18 +338,17 @@ async def image_start(callback: CallbackQuery, session, user, settings):
             status, url = await polza_image.start(session, user, settings, pending[2], job_id, on_event=report, **kwargs)
         except polza_image.ImageError as exc:
             try:
-                await progress.edit_text('❌ Генерация не запущена. Причина указана ниже.')
+                await progress.edit_text('❌ Генерация не запущена. ' + escape(str(exc)), parse_mode='HTML')
             except Exception:
-                pass
-            await callback.message.answer(escape(str(exc)), parse_mode='HTML')
+                await callback.message.answer('❌ Генерация не запущена. ' + escape(str(exc)), parse_mode='HTML')
             return
         except Exception:
             await session.rollback()
+            text = '⚠️ Результат операции неизвестен. Не повторяйте запрос до сверки с Polza и /image_jobs.'
             try:
-                await progress.edit_text('⚠️ Результат операции неизвестен. Не повторяйте запрос до сверки с Polza и /image_jobs.')
+                await progress.edit_text(text)
             except Exception:
-                pass
-            await callback.message.answer('⚠️ Результат операции неизвестен. Не повторяйте запрос до сверки с Polza. /image_jobs')
+                await callback.message.answer(text)
             return
         job = await session.get(MediaBillingJob, job_id, populate_existing=True)
         if status == 'processing':
@@ -348,16 +363,16 @@ async def image_start(callback: CallbackQuery, session, user, settings):
                 await progress.edit_text('✅ Ответ Polza получен. Результат и расчёт ниже.')
         except Exception:
             pass
-        await show_result(callback.message, session, user.telegram_id, job_id, status, url, job)
+        await show_result(_EditedResultTarget(callback.message), session, user.telegram_id, job_id, status, url, job, note=error_note)
 
 
 
 async def _download_image_for_telegram(url):
-    """Без ключа, редиректов и прокси; только известное хранилище Polza, до 20 МиБ."""
+    """Без ключа, редиректов и прокси; только известные хранилища Polza, до 20 МиБ."""
     from urllib.parse import urlsplit
     try:
         parsed = urlsplit(url)
-        if (parsed.scheme != 'https' or parsed.hostname != 'storage.polza.ai'
+        if (parsed.scheme != 'https' or parsed.hostname not in {'storage.polza.ai', 's3.polza.ai'}
                 or parsed.port not in (None, 443) or parsed.username is not None or parsed.password is not None):
             return None
     except (TypeError, ValueError):
@@ -389,7 +404,7 @@ async def _download_image_for_telegram(url):
     return bytes(data), ext
 
 
-async def show_result(message, session, user_id, job_id, status, url, job=None):
+async def show_result(message, session, user_id, job_id, status, url, job=None, *, note=None):
     """Показывает только учтённую сумму; резерв не выдаётся за стоимость."""
     texts = {
         'processing': '⏳ Задание принято. Бот проверит готовность автоматически; повторной генерации не будет.',
@@ -403,6 +418,8 @@ async def show_result(message, session, user_id, job_id, status, url, job=None):
         'reconciled_zero': '✅ Владелец подтвердил отсутствие задания и расходов в Polza; резерв возвращён после ручной сверки.',
     }
     text = texts.get(status, '⚠️ Неизвестное состояние. Требуется ручная сверка.')
+    if note:
+        text += '\n' + escape(note)
     if job is not None:
         from app.services.display_currency import format_balance, format_charge
         if job.status == 'settled' and job.actual_nc is not None:
@@ -424,7 +441,7 @@ async def show_result(message, session, user_id, job_id, status, url, job=None):
                 text += '\nИтоговая стоимость пока неизвестна.'
         elif job.status == 'cancelled':
             text += '\nРезерв возвращён.'
-    if not url and status == 'completed':
+    if not url and status in ('completed', 'settled'):
         text += '\nПровайдер не вернул поддерживаемую ссылку на изображение.'
     text += f'\n\nID задания: <code>{escape(job_id)}</code>'
     if job is not None and job.provider_id:
@@ -462,6 +479,42 @@ async def show_result(message, session, user_id, job_id, status, url, job=None):
                 # Неизвестный результат доставки: автоматическая повторная отправка опасна дубликатом.
                 text += f'\n\n⚠️ Результат отправки в Telegram неизвестен. Проверьте чат. <a href="{escape(url, quote=True)}">Открыть изображение</a>'
         await message.answer(text, reply_markup=result_kb(job_id), parse_mode='HTML')
+
+
+class _EditedResultTarget:
+    """Ручная проверка обновляет карточку, вместо новых сообщений со статусом."""
+    def __init__(self, message):
+        self.message = message
+
+    async def answer(self, text, **kwargs):
+        try:
+            if getattr(self.message, 'photo', None) or getattr(self.message, 'document', None):
+                return await self.message.edit_caption(caption=text, **kwargs)
+            return await self.message.edit_text(text, **kwargs)
+        except TelegramBadRequest as exc:
+            if 'message is not modified' in str(exc).lower():
+                return None
+            raise
+
+    async def answer_photo(self, **kwargs):
+        if getattr(self.message, 'photo', None) or getattr(self.message, 'document', None):
+            return await self.answer(kwargs['caption'], reply_markup=kwargs.get('reply_markup'), parse_mode=kwargs.get('parse_mode'))
+        result = await self.message.answer_photo(**kwargs)
+        try:
+            await self.message.edit_text('✅ Результат отправлен выше или ниже отдельным изображением.', reply_markup=None)
+        except Exception:
+            pass
+        return result
+
+    async def answer_document(self, **kwargs):
+        if getattr(self.message, 'photo', None) or getattr(self.message, 'document', None):
+            return await self.answer(kwargs['caption'], reply_markup=kwargs.get('reply_markup'), parse_mode=kwargs.get('parse_mode'))
+        result = await self.message.answer_document(**kwargs)
+        try:
+            await self.message.edit_text('✅ Результат отправлен выше или ниже отдельным документом.', reply_markup=None)
+        except Exception:
+            pass
+        return result
 
 
 class _ChatTarget:
@@ -538,7 +591,7 @@ async def image_status(callback: CallbackQuery, session, user, settings):
             await callback.message.answer(escape(str(exc)), parse_mode='HTML')
             return
         job = await session.get(MediaBillingJob, job_id, populate_existing=True)
-        await show_result(callback.message, session, user.telegram_id, job_id, status, url, job)
+        await show_result(_EditedResultTarget(callback.message), session, user.telegram_id, job_id, status, url, job)
         if state is not None and status != 'processing':
             state.delivered.set()
 
@@ -549,11 +602,40 @@ async def image_jobs(message: Message, session, user, settings):
     if not _owner_private(message, user, settings):
         await message.answer('Команда доступна только владельцу в личном чате.')
         return
+    await _show_jobs_menu(message, session, user.telegram_id)
+
+
+@router.callback_query(F.data == 'ig:jobs')
+async def image_jobs_callback(callback: CallbackQuery, session, user, settings):
+    if not _owner_private(callback, user, settings):
+        await callback.answer('Нет доступа.', show_alert=True)
+        return
+    await callback.answer()
+    await _show_jobs_menu(callback.message, session, user.telegram_id, edit=True)
+
+
+async def _show_jobs_menu(message, session, user_id, *, edit=False):
     jobs = (await session.execute(select(MediaBillingJob).where(
-        MediaBillingJob.user_id == user.telegram_id, MediaBillingJob.kind == 'image')
+        MediaBillingJob.user_id == user_id, MediaBillingJob.kind == 'image')
         .order_by(MediaBillingJob.created_at.desc()).limit(10))).scalars().all()
     if not jobs:
-        await message.answer('Заданий изображений пока нет.')
+        if edit:
+            await _EditedResultTarget(message).answer('Заданий изображений пока нет.')
+        else:
+            await message.answer('Заданий изображений пока нет.')
         return
-    for job in jobs:
-        await show_result(message, session, user.telegram_id, job.id, job.status, None, job)
+    b = InlineKeyboardBuilder()
+    lines = []
+    labels = {'review': 'требует сверки', 'settled': 'рассчитано', 'processing': 'в обработке',
+              'dispatching': 'отправка неизвестна', 'reserved': 'резерв', 'cancelled': 'отменено',
+              'reconciled_zero': 'резерв возвращён'}
+    for index, job in enumerate(jobs, 1):
+        label = labels.get(job.status, 'неизвестный статус')
+        lines.append(f'{index}. <code>{escape(job.id)}</code> — {label}')
+        b.button(text=f'{index}. {label} · {job.id[:8]}', callback_data='ig:status:' + job.id)
+    b.adjust(1)
+    # Нельзя превращать фото одного задания в меню другого: иначе останется чужая картинка.
+    target = _EditedResultTarget(message) if edit and not (getattr(message, 'photo', None) or getattr(message, 'document', None)) else message
+    await target.answer('🖼 <b>Задания изображений</b>\n\n' + '\n'.join(lines)
+                         + '\n\nВыберите задание для проверки. Новая генерация не запускается.',
+                         reply_markup=b.as_markup(), parse_mode='HTML')
