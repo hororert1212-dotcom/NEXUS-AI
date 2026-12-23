@@ -80,9 +80,13 @@ def test_confirm_restore_preserves_pre_restore_data(tmp_path, monkeypatch):
     old = backup.snapshot(db)
     with sqlite3.connect(db) as conn:
         conn.execute("UPDATE sample SET text='текущее'")
-    # Автоматический снимок создаётся первым в списке, старый — вторым.
-    answers = iter(['2', 'ВОССТАНОВИТЬ'])
-    monkeypatch.setattr('builtins.input', lambda _: next(answers))
+    # Файловая система может давать снимкам одинаковое время изменения.
+    def answer(prompt):
+        if prompt == 'Ваш выбор: ':
+            copies = sorted(backup.BACKUPS.glob('*.db'), key=lambda p: p.stat().st_mtime, reverse=True)
+            return str(copies.index(old) + 1)
+        return 'ВОССТАНОВИТЬ'
+    monkeypatch.setattr('builtins.input', answer)
     assert backup.main() == 0
     assert read_value(db) == 'старое'
     assert read_value(old) == 'старое'

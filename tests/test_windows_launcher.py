@@ -46,7 +46,7 @@ def test_desktop_shortcut_preserves_existing_files_and_uses_project_path():
 def test_startup_backup_and_optional_update_are_before_bot():
     script = (ROOT / 'scripts/windows-launch.ps1').read_text(encoding='utf-8-sig')
     assert script.index("'scripts\\windows_backup.py'") < script.index('    Update-Repository\n')
-    assert script.index('    Update-Repository\n') < script.index("(Join-Path $root 'main.py')")
+    assert script.index('    Update-Repository\n') < script.index("(Join-Path $root 'scripts\\windows_supervisor.py')")
     assert script.index('git fetch --quiet') < script.index('$updateChoice = Read-Host') < script.index('git merge --ff-only')
     assert "'н', 'нет', 'n', 'no'" in script
     assert "if ($LASTEXITCODE -ne 0) { throw 'Резервное копирование" in script

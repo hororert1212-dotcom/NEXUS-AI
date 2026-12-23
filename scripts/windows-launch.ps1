@@ -121,11 +121,10 @@ try {
         throw 'Заполните BOT_TOKEN и OWNER_ID в файле .env и снова запустите start.bat. Никому не отправляйте этот файл.'
     }
 
-    Write-Host '✅ Запускаю бота. Для остановки нажмите Ctrl+C.'
     Write-Host 'Не запускайте одновременно другого бота с тем же токеном.'
-    & $python (Join-Path $root 'main.py')
+    & $python (Join-Path $root 'scripts\windows_supervisor.py')
     $botExit = $LASTEXITCODE
-    Write-Host "Бот остановлен (код $botExit)."
+    Write-Host "Управление ботом завершено (код $botExit)."
     Pause-Window
     exit $botExit
 } catch {
