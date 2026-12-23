@@ -10,7 +10,7 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery
 
-from app.keyboards.user import planned_feature_kb
+from app.keyboards.user import planned_feature_kb, voice_feature_kb
 
 router = Router(name="media")
 
@@ -84,11 +84,12 @@ def _make_handler(key: str):
                     'en': '🎙 <b>Speech recognition</b>\n\nLocal transcription can be configured on the owner’s computer using whisper.cpp and FFmpeg, but it is not configured now. Speech generation is not connected yet. No NC are charged.',
                     'kk': '🎙 <b>Сөйлеуді тану</b>\n\nЖергілікті тануды иесінің компьютерінде whisper.cpp және FFmpeg арқылы баптауға болады, бірақ қазір бапталмаған. Дыбыстау әлі қосылмаған. NC алынбайды.',
                 }[lang]
+        markup = voice_feature_kb(lang) if key == 'm:voice' else planned_feature_kb(lang)
         try:
-            await callback.message.edit_text(text, reply_markup=planned_feature_kb(lang), parse_mode='HTML')
+            await callback.message.edit_text(text, reply_markup=markup, parse_mode='HTML')
         except TelegramBadRequest as exc:
             if 'not modified' not in str(exc).lower():
-                await callback.message.answer(text, reply_markup=planned_feature_kb(lang), parse_mode='HTML')
+                await callback.message.answer(text, reply_markup=markup, parse_mode='HTML')
         await callback.answer()
 
     return handler
@@ -96,3 +97,52 @@ def _make_handler(key: str):
 
 for _key in FEATURES:
     router.callback_query.register(_make_handler(_key), F.data == _key)
+
+
+@router.callback_query(F.data == 'voice:check')
+async def check_voice_models(callback: CallbackQuery, session, user, settings) -> None:
+    """Сверка метаданных каталога, без отправки аудио и платных вызовов."""
+    from html import escape
+    from app.services.audio_model_check import check
+    from app.services.interface_language import language
+    lang = await language(session, user.telegram_id)
+    await callback.answer()
+    result = await check(session, user, settings)
+    messages = {
+        'ru': ('🎙 <b>Аудиовход моделей из вашего меню</b>',
+               'Нет доступных для вашего тарифа моделей Polza в реестре.',
+               'Не удалось проверить каталог Polza. Попробуйте позже.',
+               'В проверенных моделях каталог не указал аудиовход.',
+               'Провайдер заявляет аудиовход у следующих моделей:',
+               'Это данные каталога, не проверка реальным запросом. Передача голосовых этим моделям ещё не подключена: аудиотариф необходимо учитывать отдельно. Аудио и платные запросы не отправлялись.'),
+        'en': ('🎙 <b>Audio input of models in your menu</b>',
+               'No Polza models in the registry are available to your plan.',
+               'Could not check the Polza catalog. Try again later.',
+               'The catalog does not list audio input for the checked models.',
+               'The provider advertises audio input for these models:',
+               'This is catalog metadata, not a live model test. Sending voice messages to these models is not connected yet: audio pricing needs separate handling. No audio or paid requests were sent.'),
+        'kk': ('🎙 <b>Мәзірдегі модельдердің аудиокірісі</b>',
+               'Тарифіңізге қолжетімді Polza модельдері тізілімде жоқ.',
+               'Polza каталогын тексеру мүмкін болмады. Кейін қайталаңыз.',
+               'Тексерілген модельдерде каталог аудиокірісті көрсетпейді.',
+               'Провайдер мына модельдерде аудиокіріс бар деп көрсетеді:',
+               'Бұл тек каталог деректері, нақты сұраумен тексерілмеген. Дауыс хабарламаларын бұл модельдерге жіберу әлі қосылмаған: аудио тарифін бөлек есептеу керек. Аудио және ақылы сұраулар жіберілмеді.'),
+    }
+    title, no_models, unavailable, empty, found, notice = messages[lang]
+    if result.reason == 'no_models':
+        body = no_models
+    elif result.reason:
+        body = unavailable
+    elif result.names:
+        items = [f'• {escape(name[:120])}' for name in result.names[:15]]
+        if len(result.names) > 15:
+            items.append(f'… +{len(result.names) - 15}')
+        body = found + '\n' + '\n'.join(items)
+    else:
+        body = empty
+    text = f'{title}\n\n{body}\n\n{notice}'
+    try:
+        await callback.message.edit_text(text, reply_markup=voice_feature_kb(lang), parse_mode='HTML')
+    except TelegramBadRequest as exc:
+        if 'not modified' not in str(exc).lower():
+            await callback.message.answer(text, reply_markup=voice_feature_kb(lang), parse_mode='HTML')

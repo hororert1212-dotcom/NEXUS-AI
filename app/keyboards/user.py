@@ -289,6 +289,16 @@ def limits_kb() -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
+def voice_feature_kb(lang: str = 'ru') -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    check = {'ru': '🔎 Проверить модели в меню', 'en': '🔎 Check models in menu', 'kk': '🔎 Мәзірдегі модельдерді тексеру'}.get(lang, '🔎 Проверить модели в меню')
+    home = {'ru': '🏠 Главное меню', 'en': '🏠 Main menu', 'kk': '🏠 Басты мәзір'}.get(lang, '🏠 Главное меню')
+    b.button(text=check, callback_data='voice:check')
+    b.button(text=home, callback_data='m:menu')
+    b.adjust(1)
+    return b.as_markup()
+
+
 def planned_feature_kb(lang: str = 'ru') -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     label = {'ru': '🏠 Главное меню', 'en': '🏠 Main menu', 'kk': '🏠 Басты мәзір'}.get(lang, '🏠 Главное меню')
