@@ -34,9 +34,9 @@ async def show_settings(
     from app.services.interface_language import language
     lang = await language(session, user.telegram_id)
     if lang == 'en':
-        text = "⚙️ <b>Settings</b>\n\nThe main menu and settings are available in English. Other sections currently remain in Russian."
+        text = "⚙️ <b>Settings</b>\n\nThe main menu, chat, profile, subscriptions and settings are available in English. Some screens and messages remain in Russian."
     elif lang == 'kk':
-        text = "⚙️ <b>Баптаулар</b>\n\nБасты мәзір мен баптаулар қазақ тілінде қолжетімді. Басқа бөлімдер әзірге орыс тілінде."
+        text = "⚙️ <b>Баптаулар</b>\n\nБасты мәзір, чат, профиль, жазылымдар мен баптаулар қазақ тілінде қолжетімді. Кейбір экрандар мен хабарламалар әзірге орыс тілінде."
     else:
         text = (
             "⚙️ <b>Настройки</b>\n\n"
@@ -60,7 +60,7 @@ async def languages_menu(callback: CallbackQuery, session, user: User) -> None:
         b.button(text=('✅ ' if code == selected else '') + label, callback_data='u:language:' + code)
     b.button(text='⬅️ Settings / Баптаулар / Настройки', callback_data='m:settings')
     b.adjust(1)
-    await _edit(callback, '🌐 Language / Тіл / Язык\n\nMain menu and settings only for now. Other sections remain in Russian.\nӘзірге тек басты мәзір мен баптаулар аударылған. Басқа бөлімдер орыс тілінде.', b.as_markup())
+    await _edit(callback, '🌐 Language / Тіл / Язык\n\nMain menu, chat, profile, subscriptions and settings are translated. Some screens remain in Russian.\nБасты мәзір, чат, профиль, жазылымдар мен баптаулар аударылған. Кейбір экрандар орыс тілінде.', b.as_markup())
 
 
 @router.callback_query(F.data.startswith('u:language:'))
@@ -86,13 +86,21 @@ async def currencies_menu(callback: CallbackQuery, session, user: User) -> None:
         return
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     from app.services.settings_service import get_raw
+    from app.services.interface_language import language
     selected = await get_raw(session, f'display_currency:{user.telegram_id}') or 'RUB'
+    lang = await language(session, user.telegram_id)
+    labels = {
+        'ru': (['Рубли ₽', 'Доллары $', 'Тенге ₸', 'Telegram Stars ⭐', 'NC'], '⬅️ Настройки', '💱 <b>Валюта отображения</b>\n\nЭквивалент приблизительный; учёт остаётся в NC. Это не денежный остаток и не возможность вывода.'),
+        'en': (['Rubles ₽', 'US dollars $', 'Tenge ₸', 'Telegram Stars ⭐', 'NC'], '⬅️ Settings', '💱 <b>Display currency</b>\n\nThe equivalent is approximate; accounting remains in NC. It is not a cash balance and cannot be withdrawn.'),
+        'kk': (['Рубль ₽', 'АҚШ доллары $', 'Теңге ₸', 'Telegram Stars ⭐', 'NC'], '⬅️ Баптаулар', '💱 <b>Көрсету валютасы</b>\n\nБаламалы сома шамамен көрсетіледі; есеп NC түрінде жүргізіледі. Бұл ақша балансы емес және оны шешіп алу мүмкін емес.'),
+    }
+    titles, back, description = labels[lang]
     b = InlineKeyboardBuilder()
-    for code, label in [('RUB', 'Рубли ₽'), ('USD', 'Доллары $'), ('KZT', 'Тенге ₸'), ('STAR', 'Telegram Stars ⭐'), ('NC', 'NC')]:
+    for code, label in zip(('RUB', 'USD', 'KZT', 'STAR', 'NC'), titles):
         b.button(text=('✅ ' if selected == code else '') + label, callback_data='u:currency:' + code)
-    b.button(text='⬅️ Настройки', callback_data='m:settings')
+    b.button(text=back, callback_data='m:settings')
     b.adjust(1)
-    await _edit(callback, '💱 <b>Валюта отображения</b>\n\nЭквивалент приблизительный; учёт остаётся в NC. Это не денежный остаток и не возможность вывода.', b.as_markup())
+    await _edit(callback, description, b.as_markup())
 
 
 @router.callback_query(F.data.startswith("u:currency:"))
@@ -206,8 +214,11 @@ async def default_pick(callback: CallbackQuery, session, user: User, settings) -
         value, label = 'slug:' + model.slug, model.display_name
     await set_value(session, f'personal_default_model:{user.telegram_id}', value, user.telegram_id)
     await session.commit()
-    await callback.answer('Сохранено')
-    await callback.message.answer(f'✅ По умолчанию для новых личных диалогов: {label}. Создайте /new; текущий диалог и группы не изменены.', parse_mode=None)
+    from html import escape
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    keyboard = InlineKeyboardBuilder()
+    keyboard.button(text='⬅️ Настройки', callback_data='m:settings')
+    await _edit(callback, f'✅ По умолчанию для новых личных диалогов: {escape(label)}. Создайте /new; текущий диалог и группы не изменены.', keyboard.as_markup())
 
 
 @router.callback_query(F.data == 'u:autodelete')

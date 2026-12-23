@@ -162,3 +162,25 @@ async def test_personal_model_used_when_sender_pays(session, user_factory, setti
     await session.commit()
     await groups.group_message(make_message(user, "/ai вопрос"), session, user, settings)
     assert fake_provider.calls[-1][0] == personal_model.slug
+
+
+async def test_group_preferences_edit_existing_message_instead_of_sending(session, user_factory):
+    from app.handlers import group_preferences
+    user = await user_factory(user_id=81901)
+    callback = SimpleNamespace(data='gp:memory', message=SimpleNamespace(edit_text=AsyncMock(), answer=AsyncMock()), answer=AsyncMock())
+    await group_preferences.group_preferences_toggle(callback, session, user)
+    callback.message.edit_text.assert_awaited_once()
+    callback.message.answer.assert_not_awaited()
+    assert 'Память: выключена' in callback.message.edit_text.await_args.args[0]
+
+
+async def test_group_preferences_not_modified_does_not_create_duplicate(session, user_factory):
+    from aiogram.exceptions import TelegramBadRequest
+    from app.handlers import group_preferences
+    user = await user_factory(user_id=81902)
+    callback = SimpleNamespace(data='gp:home', message=SimpleNamespace(
+        edit_text=AsyncMock(side_effect=TelegramBadRequest(method=SimpleNamespace(), message='message is not modified')),
+        answer=AsyncMock()), answer=AsyncMock())
+    await group_preferences.group_preferences_home(callback, session, user)
+    callback.message.answer.assert_not_awaited()
+    callback.answer.assert_awaited_once()

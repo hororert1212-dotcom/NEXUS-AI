@@ -100,7 +100,7 @@ async def test_default_selector_saves_separately_and_rejects_group(session, user
     user = await user_factory(user_id=settings.owner_id, credits='1000')
     rows = (await session.execute(select(AIModel))).scalars().all()
     chosen = next(m for m in rows if m.enabled)
-    msg = SimpleNamespace(chat=SimpleNamespace(type='group', id=-100), answer=AsyncMock())
+    msg = SimpleNamespace(chat=SimpleNamespace(type='group', id=-100), answer=AsyncMock(), edit_text=AsyncMock())
     cb = SimpleNamespace(data=f'u:default_pick:{chosen.id}', message=msg, answer=AsyncMock())
     await default_pick(cb, session, user, settings)
     assert await settings_service.get_raw(session, f'personal_default_model:{user.telegram_id}') is None
@@ -144,8 +144,8 @@ async def test_select_specific_default_private_model(session, user_factory, sett
     user = await user_factory(user_id=settings.owner_id)
     rows = (await session.execute(select(AIModel, Provider).join(Provider, AIModel.provider_id == Provider.id))).all()
     model = next(m for m, p in rows if registry.model_usable(m, p, settings))
-    msg = SimpleNamespace(chat=SimpleNamespace(type='private', id=user.telegram_id), answer=AsyncMock())
+    msg = SimpleNamespace(chat=SimpleNamespace(type='private', id=user.telegram_id), answer=AsyncMock(), edit_text=AsyncMock())
     cb = SimpleNamespace(data=f'u:default_pick:{model.id}', message=msg, answer=AsyncMock())
     await default_pick(cb, session, user, settings)
     assert await settings_service.get_raw(session, f'personal_default_model:{user.telegram_id}') == 'slug:' + model.slug
-    assert 'текущий диалог и группы не изменены' in msg.answer.await_args.args[0]
+    assert 'текущий диалог и группы не изменены' in msg.edit_text.await_args.args[0]

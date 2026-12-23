@@ -43,8 +43,9 @@ async def show_support_menu(callback: CallbackQuery) -> None:
     try:
         await callback.message.edit_text(text, reply_markup=support_menu_kb(), parse_mode="HTML")
         await callback.answer()
-    except TelegramBadRequest:
-        await callback.message.answer(text, reply_markup=support_menu_kb(), parse_mode="HTML")
+    except TelegramBadRequest as exc:
+        if "not modified" not in str(exc).lower():
+            await callback.message.answer(text, reply_markup=support_menu_kb(), parse_mode="HTML")
         await callback.answer()
 
 

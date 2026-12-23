@@ -66,9 +66,31 @@ async def show_profile(
         + f"\n⚠️ Предупреждения · {user.warnings}\n"
         + f"🎁 TRIAL · {'использован' if user.trial_used else 'доступен'}"
     )
-    if sub is not None:
+    from app.services.interface_language import language
+    lang = await language(session, user.telegram_id)
+    if lang in {'en', 'kk'}:
+        words = {
+            'en': ('Profile', 'since', 'Plan', 'Expires', 'Balance', 'Requests', 'Tokens', 'in', 'out', 'Images', 'Video', 'Audio', 'Blocked', 'until', 'no', 'Warnings', 'used', 'available', 'Active subscription'),
+            'kk': ('Профиль', 'бастап', 'Жазылым', 'Аяқталуы', 'Баланс', 'Сұраулар', 'Токендер', 'кіріс', 'шығыс', 'Суреттер', 'Бейне', 'Аудио', 'Бұғаттау', 'дейін', 'жоқ', 'Ескертулер', 'пайдаланылған', 'қолжетімді', 'Белсенді жазылым'),
+        }[lang]
+        title, since, tariff, expires, balance_title, requests, tokens, tin, tout, images, video, audio, blocked, until, no, warnings, used, available, active = words
+        block_text = (f"{until} {format_datetime(user.blocked_until)} UTC" if user.blocked_until and user.blocked_until > datetime.utcnow() else no)
+        text = (f"👤 <b>{title}</b>\n\n{escape(user.first_name or '—')}"
+                f"{' (@' + escape(user.username) + ')' if user.username else ''}\n"
+                f"🆔 <code>{user.telegram_id}</code> · {since} {format_datetime(user.created_at)} UTC\n\n"
+                f"💎 <b>{tariff}</b> · {escape(plan.value.upper())}\n"
+                f"⏳ {expires} · {format_datetime(user.plan_expires_at)} UTC\n"
+                f"🪙 <b>{balance_title}</b> · {balance_display}\n\n"
+                f"⚡ {requests} · {user.requests_total}\n"
+                f"🔤 {tokens} · {user.tokens_in_total} {tin} / {user.tokens_out_total} {tout}\n"
+                f"🎨 {images} · {user.images_total} | 🎬 {video} · {user.videos_total} | 🎵 {audio} · {user.audio_total}\n"
+                f"🚫 {blocked} · {block_text}\n⚠️ {warnings} · {user.warnings}\n"
+                f"🎁 TRIAL · {used if user.trial_used else available}")
+        if sub is not None:
+            text += f"\n\n{active}: {escape(sub.plan.upper())} · {format_datetime(sub.expires_at)} UTC"
+    elif sub is not None:
         text += f"\n\nАктивная подписка: {escape(plan_label(sub.plan))} до {format_datetime(sub.expires_at)} UTC"
-    await _edit(callback, text, profile_kb(), html=True)
+    await _edit(callback, text, profile_kb(lang), html=True)
 
 
 @router.callback_query(F.data == "m:profile")

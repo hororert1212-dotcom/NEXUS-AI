@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy import select
 
@@ -13,6 +14,19 @@ from app.services.limits import effective_plan
 
 router = Router(name="group_preferences")
 router.callback_query.filter(F.message.chat.type == "private")
+
+
+async def _edit_message(callback: CallbackQuery, text: str, markup=None) -> None:
+    """Навигация изменяет текущий экран; старые недоступные сообщения заменяем."""
+    editor = getattr(callback.message, 'edit_text', None)
+    if callable(editor):
+        try:
+            await editor(text, reply_markup=markup, parse_mode=None)
+            return
+        except TelegramBadRequest as exc:
+            if 'not modified' in str(exc).lower():
+                return
+    await callback.message.answer(text, reply_markup=markup, parse_mode=None)
 
 
 async def _show(callback: CallbackQuery, session, user) -> None:
@@ -39,7 +53,7 @@ async def _show(callback: CallbackQuery, session, user) -> None:
         "При выключении старые записи сохраняются, но не используются; их можно удалить кнопкой ниже.\n\n"
         "Если за группу платит владелец, для защиты его баланса личная модель участника не применяется; действует модель группы."
     )
-    await callback.message.answer(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode=None)
+    await _edit_message(callback, text, InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @router.callback_query(F.data == "gp:home")
@@ -102,8 +116,8 @@ async def group_preferences_models(callback: CallbackQuery, session, user, setti
     keyboard.append([InlineKeyboardButton(text="Использовать модель группы", callback_data="gp:model:0")])
     keyboard.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="gp:home")])
     await callback.answer()
-    await callback.message.answer(f"🤖 Моя модель в группах · {page + 1}/{pages}\nПри оплате владельцем действует модель группы.",
-                                  reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard), parse_mode=None)
+    await _edit_message(callback, f"🤖 Моя модель в группах · {page + 1}/{pages}\nПри оплате владельцем действует модель группы.",
+                        InlineKeyboardMarkup(inline_keyboard=keyboard))
 
 
 @router.callback_query(F.data.startswith("gp:model:"))
@@ -141,10 +155,10 @@ async def group_preferences_clear_confirm(callback: CallbackQuery) -> None:
     rows = [[InlineKeyboardButton(text="🗑 Да, очистить память групп", callback_data="gp:clear_yes")],
             [InlineKeyboardButton(text="Отмена", callback_data="gp:home")]]
     await callback.answer()
-    await callback.message.answer(
+    await _edit_message(callback,
         "Удалить вашу сохранённую историю бота и диалогов двух ИИ во всех группах? "
         "Личные диалоги, балансы и настройки не изменятся. Сообщения в Telegram не удаляются; журнал списаний и метаданные запросов сохраняются.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode=None)
+        InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @router.callback_query(F.data == "gp:clear_yes")
@@ -157,4 +171,4 @@ async def group_preferences_clear(callback: CallbackQuery, session, user) -> Non
         await group_memory.clear_user_group_memory(session, user.telegram_id)
         await session.commit()
     await callback.answer("Групповая память очищена")
-    await callback.message.answer("✅ Ваша сохранённая память групп очищена; личные диалоги и баланс не затронуты.")
+    await _show(callback, session, user)

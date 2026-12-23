@@ -25,8 +25,20 @@ if TYPE_CHECKING:  # noqa: ANN001
 logger = logging.getLogger(__name__)
 router = Router(name="subscriptions")
 
-def plans_info(settings: Settings) -> dict:
+def plans_info(settings: Settings, lang: str = 'ru') -> dict:
     """Показываем именно действующие параметры, используемые при покупке."""
+    if lang in {'en', 'kk'}:
+        words = {
+            'en': ('Unlimited duration', 'Basic limits', 'FREE models; requests use NC', 'New balance: 0 NC', 'once', 'hours', 'NC credits', 'Increased limits', 'New users only', 'No automatic renewal', 'days', 'Extended limits', 'Access to paid models', 'Maximum limits', 'Expanded model selection'),
+            'kk': ('Мерзімі шектеусіз', 'Негізгі лимиттер', 'FREE модельдері; сұрауларға NC жұмсалады', 'Жаңа баланс: 0 NC', 'бір рет', 'сағат', 'NC кредит', 'Жоғары лимиттер', 'Тек жаңа пайдаланушыларға', 'Автоматты жаңарту жоқ', 'күн', 'Кеңейтілген лимиттер', 'Ақылы модельдерге қолжетімділік', 'Ең жоғары лимиттер', 'Кеңейтілген модельдер таңдауы'),
+        }[lang]
+        indefinite, basic, free_models, zero, once, hours, credits, increased, new_users, no_renewal, days, extended, paid, maximum, expanded = words
+        return {
+            'free': {'title': '🆓 FREE', 'price': '0 ⭐', 'lines': [indefinite, basic, free_models, zero]},
+            'trial': {'title': '🎁 TRIAL', 'price': f"{settings.price_stars_for('trial')} ⭐ ({once})", 'lines': [f"{settings.trial_duration_hours} {hours}", f"{settings.trial_credits} {credits}", increased, new_users, no_renewal]},
+            'premium': {'title': '💎 PREMIUM', 'price': f"{settings.price_stars_for('premium')} ⭐ / {settings.premium_duration_days} {days}", 'lines': [f"{settings.premium_credits} {credits}", extended, paid]},
+            'pro': {'title': '👑 PRO', 'price': f"{settings.price_stars_for('pro')} ⭐ / {settings.pro_duration_days} {days}", 'lines': [f"{settings.pro_credits} {credits}", maximum, expanded]},
+        }
     return {
         "free": {"title": "🆓 FREE", "price": "0 ⭐", "lines": [
             "Бессрочный", "Базовые лимиты", "Доступ к моделям FREE; запросы расходуют NC",
@@ -65,6 +77,8 @@ async def show_subscriptions(
     payments_on = await settings_service.payments_enabled(session)
 
     time_left = subs_service.format_time_left(user.plan_expires_at)
+    from app.services.interface_language import language
+    lang = await language(session, user.telegram_id)
     from app.services.display_currency import format_balance
     balance_display = await format_balance(session, user.telegram_id, user.credits)
     text = (
@@ -76,16 +90,28 @@ async def show_subscriptions(
         f"TRIAL: {'использован' if user.trial_used else 'доступен'}\n\n"
         "<b>Тарифы:</b>\n"
     )
-    info_by_plan = plans_info(settings)
+    if lang in {'en', 'kk'}:
+        words = {
+            'en': ('Subscriptions and NC', 'Current plan', 'Valid until', 'Balance', 'used', 'available', 'Plans'),
+            'kk': ('Жазылымдар және NC', 'Ағымдағы тариф', 'Жарамдылық мерзімі', 'Баланс', 'пайдаланылған', 'қолжетімді', 'Тарифтер'),
+        }[lang]
+        title, current, until, balance, used, available, plans = words
+        date_text = user.plan_expires_at.strftime('%d.%m.%Y %H:%M') if user.plan_expires_at else '—'
+        text = (f"💎 <b>{title}</b>\n\n{current}: <b>{plan.value.upper()}</b>\n"
+                f"{until}: {date_text} UTC\n{balance}: {balance_display}\n"
+                f"TRIAL: {used if user.trial_used else available}\n\n<b>{plans}:</b>\n")
+    info_by_plan = plans_info(settings, lang)
     for key in ("free", "trial", "premium", "pro"):
         info = info_by_plan[key]
         text += f"\n{info['title']} — {info['price']}\n"
         for line in info["lines"]:
             text += f"  • {line}\n"
     if not payments_on:
-        text += "\n⚠️ <i>Платежи временно отключены владельцем для тестирования.</i>"
+        text += {'ru': "\n⚠️ <i>Платежи временно отключены владельцем для тестирования.</i>",
+                 'en': "\n⚠️ <i>Payments are temporarily disabled by the owner.</i>",
+                 'kk': "\n⚠️ <i>Төлемдерді иесі уақытша өшірді.</i>"}[lang]
     await _edit(
-        callback, text, subscriptions_kb(trial_ok, payments_on, promo_active=True)
+        callback, text, subscriptions_kb(trial_ok, payments_on, promo_active=True, lang=lang)
     )
 
 
@@ -117,18 +143,18 @@ async def cb_plans(
     settings: Settings,
 ) -> None:
     payments_on = await settings_service.payments_enabled(session)
-    text = (
-        "📋 <b>Сравнение тарифов</b>\n\n"
-        f"🆓 FREE — 0 ⭐: базовые лимиты; AI-запросы расходуют NC\n"
-        f"🎁 TRIAL — {settings.price_stars_for('trial')} ⭐ / {settings.trial_duration_hours} ч: "
-        f"{settings.trial_credits} NC, акция однократная\n"
-        f"💎 PREMIUM — {settings.price_stars_for('premium')} ⭐ / {settings.premium_duration_days} дней: "
-        f"{settings.premium_credits} NC\n"
-        f"👑 PRO — {settings.price_stars_for('pro')} ⭐ / {settings.pro_duration_days} дней: "
-        f"{settings.pro_credits} NC\n\n"
-        "Оплата — официальной валютой Telegram Stars (XTR)."
-    )
-    await _edit(callback, text, plans_kb(payments_on))
+    from app.services.interface_language import language
+    lang = await language(session, user.telegram_id)
+    titles = {'ru': '📋 <b>Сравнение тарифов</b>', 'en': '📋 <b>Compare plans</b>', 'kk': '📋 <b>Тарифтерді салыстыру</b>'}
+    payment_note = {'ru': 'Оплата — официальной валютой Telegram Stars (XTR).',
+                    'en': 'Payment uses the official Telegram Stars currency (XTR).',
+                    'kk': 'Төлем Telegram Stars (XTR) ресми валютасымен жүргізіледі.'}
+    text = titles[lang] + '\n'
+    for info in plans_info(settings, lang).values():
+        text += f"\n{info['title']} — {info['price']}\n" + ''.join(f"  • {line}\n" for line in info['lines'])
+    text += '\n' + payment_note[lang]
+    await _edit(callback, text, plans_kb(payments_on, lang))
+
 
 
 @router.callback_query(F.data.startswith("s:buy:"))

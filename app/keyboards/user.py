@@ -8,14 +8,15 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from app.keyboards.common import back, home
 
 
-def profile_kb() -> InlineKeyboardMarkup:
+def profile_kb(lang: str = 'ru') -> InlineKeyboardMarkup:
+    labels = {
+        'ru': ('📊 Статистика', '🧾 История покупок', '🔔 Уведомления', '📢 Рассылка: вкл/выкл', '🗑 Удалить мои данные', '⬅️ Назад'),
+        'en': ('📊 Statistics', '🧾 Purchase history', '🔔 Notifications', '📢 Broadcasts: on/off', '🗑 Delete my data', '⬅️ Back'),
+        'kk': ('📊 Статистика', '🧾 Сатып алу тарихы', '🔔 Ескертулер', '📢 Хабарламалар: қосу/өшіру', '🗑 Деректерімді өшіру', '⬅️ Артқа'),
+    }.get(lang, ('📊 Статистика', '🧾 История покупок', '🔔 Уведомления', '📢 Рассылка: вкл/выкл', '🗑 Удалить мои данные', '⬅️ Назад'))
     b = InlineKeyboardBuilder()
-    b.button(text="📊 Статистика", callback_data="p:stats")
-    b.button(text="🧾 История покупок", callback_data="p:purchases")
-    b.button(text="🔔 Уведомления", callback_data="p:notify")
-    b.button(text="📢 Рассылка: вкл/выкл", callback_data="p:mute")
-    b.button(text="🗑 Удалить мои данные", callback_data="p:deldata")
-    b.button(text="⬅️ Назад", callback_data="m:menu")
+    for text, data in zip(labels, ('p:stats', 'p:purchases', 'p:notify', 'p:mute', 'p:deldata', 'm:menu')):
+        b.button(text=text, callback_data=data)
     b.adjust(2, 2, 1, 1)
     return b.as_markup()
 
@@ -47,43 +48,59 @@ def delete_data_kb(stage: int = 1) -> InlineKeyboardMarkup:
 
 
 def subscriptions_kb(
-    trial_available: bool, payments_enabled: bool, promo_active: bool = True
+    trial_available: bool, payments_enabled: bool, promo_active: bool = True, lang: str = 'ru'
 ) -> InlineKeyboardMarkup:
+    titles = {
+        'ru': ('📋 Сравнить тарифы', '🎁 TRIAL — 9 ⭐ (7 дней)', '🪙 Купить NC от 1 ⭐', '💎 PREMIUM — покупка', '👑 PRO — покупка', '🎟 Активировать промокод', '⬅️ Назад'),
+        'en': ('📋 Compare plans', '🎁 TRIAL — 9 ⭐ (7 days)', '🪙 Buy NC from 1 ⭐', '💎 Buy PREMIUM', '👑 Buy PRO', '🎟 Redeem promo code', '⬅️ Back'),
+        'kk': ('📋 Жазылымдарды салыстыру', '🎁 TRIAL — 9 ⭐ (7 күн)', '🪙 NC сатып алу: 1 ⭐ бастап', '💎 PREMIUM сатып алу', '👑 PRO сатып алу', '🎟 Промокодты іске қосу', '⬅️ Артқа'),
+    }
+    compare, trial, credits, premium, pro, promo, back = titles.get(lang, titles['ru'])
     b = InlineKeyboardBuilder()
-    b.button(text="📋 Сравнить тарифы", callback_data="s:plans")
+    b.button(text=compare, callback_data="s:plans")
     if trial_available:
-        b.button(text="🎁 TRIAL — 9 ⭐ (7 дней)", callback_data="s:buy:trial")
-    b.button(text="🪙 Купить NC от 1 ⭐", callback_data="s:buy_credits")
-    b.button(text="💎 PREMIUM — покупка", callback_data="s:buy:premium")
-    b.button(text="👑 PRO — покупка", callback_data="s:buy:pro")
+        b.button(text=trial, callback_data="s:buy:trial")
+    b.button(text=credits, callback_data="s:buy_credits")
+    b.button(text=premium, callback_data="s:buy:premium")
+    b.button(text=pro, callback_data="s:buy:pro")
     if promo_active:
-        b.button(text="🎟 Активировать промокод", callback_data="s:promo")
-    b.button(text="⬅️ Назад", callback_data="m:menu")
+        b.button(text=promo, callback_data="s:promo")
+    b.button(text=back, callback_data="m:menu")
     b.adjust(1, 2, 1, 1, 1)
     return b.as_markup()
 
 
-def plans_kb(payments_enabled: bool) -> InlineKeyboardMarkup:
+def plans_kb(payments_enabled: bool, lang: str = 'ru') -> InlineKeyboardMarkup:
+    titles = {
+        'ru': ('🎁 Купить TRIAL 9 ⭐', '💎 Купить PREMIUM', '👑 Купить PRO', '⬅️ Назад'),
+        'en': ('🎁 Buy TRIAL 9 ⭐', '💎 Buy PREMIUM', '👑 Buy PRO', '⬅️ Back'),
+        'kk': ('🎁 TRIAL сатып алу 9 ⭐', '💎 PREMIUM сатып алу', '👑 PRO сатып алу', '⬅️ Артқа'),
+    }
+    trial, premium, pro, back = titles.get(lang, titles['ru'])
     b = InlineKeyboardBuilder()
     if payments_enabled:
-        b.button(text="🎁 Купить TRIAL 9 ⭐", callback_data="s:buy:trial")
-        b.button(text="💎 Купить PREMIUM", callback_data="s:buy:premium")
-        b.button(text="👑 Купить PRO", callback_data="s:buy:pro")
-    b.button(text="⬅️ Назад", callback_data="m:subs")
+        b.button(text=trial, callback_data="s:buy:trial")
+        b.button(text=premium, callback_data="s:buy:premium")
+        b.button(text=pro, callback_data="s:buy:pro")
+    b.button(text=back, callback_data="m:subs")
     b.adjust(1, 1, 1, 1) if payments_enabled else b.adjust(1)
     return b.as_markup()
 
 
-def chat_kb(model_label: str = "AUTO") -> InlineKeyboardMarkup:
+def chat_kb(model_label: str = "AUTO", lang: str = 'ru') -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     label = model_label if len(model_label) <= 36 else model_label[:35] + "…"
-    b.button(text=f"🤖 Модель: {label}", callback_data="c:models:0")
-    b.button(text="➕ Новый диалог", callback_data="c:new")
-    b.button(text="📜 Мои диалоги", callback_data="c:dialogs:0")
-    b.button(text="🔁 Повторить", callback_data="c:regen")
-    b.button(text="📏 Длина ответа", callback_data="c:lenmenu")
-    b.button(text="🧠 Память диалога", callback_data="c:memory")
-    b.button(text="🏠 Меню", callback_data="m:menu")
+    titles = {
+        'ru': ('Модель', 'Новый диалог', 'Мои диалоги', 'Повторить', 'Длина ответа', 'Память диалога', 'Меню'),
+        'en': ('Model', 'New chat', 'My chats', 'Retry', 'Response length', 'Chat memory', 'Menu'),
+        'kk': ('Модель', 'Жаңа диалог', 'Менің диалогтарым', 'Қайталау', 'Жауап ұзындығы', 'Диалог жады', 'Мәзір'),
+    }.get(lang, ('Модель', 'Новый диалог', 'Мои диалоги', 'Повторить', 'Длина ответа', 'Память диалога', 'Меню'))
+    model, new, dialogs, retry, length, memory, menu = titles
+    for text, data in [(f'🤖 {model}: {label}', 'c:models:0'), (f'➕ {new}', 'c:new'),
+                       (f'📜 {dialogs}', 'c:dialogs:0'), (f'🔁 {retry}', 'c:regen'),
+                       (f'📏 {length}', 'c:lenmenu'), (f'🧠 {memory}', 'c:memory'),
+                       (f'🏠 {menu}', 'm:menu')]:
+        b.button(text=text, callback_data=data)
     b.adjust(1, 2, 2, 1, 1)
     return b.as_markup()
 

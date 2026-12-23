@@ -218,30 +218,48 @@ async def cb_limits(
 
 
 @router.callback_query(F.data.in_({"m:generate", "m:account", "m:photo", "m:docs"}))
-async def cb_section(callback: CallbackQuery) -> None:
+async def cb_section(callback: CallbackQuery, session: "AsyncSession", user: User) -> None:
     """Компактные разделы и инструкции для отправки файлов."""
     from aiogram.utils.keyboard import InlineKeyboardBuilder
+    from app.services.interface_language import language
 
-    data = callback.data
+    lang = await language(session, user.telegram_id)
+    sections = {
+        'ru': {
+            'm:generate': ('🎨 <b>Генерации</b>\n\nИнтеграции пока в разработке.', ['🎨 Изображения', '🎬 Видео', '🎵 Музыка', '🔊 Звуки', '🧊 3D', '🎙 Голос']),
+            'm:account': ('👤 <b>Профиль и подписка</b>', ['👤 Профиль', '🪙 Купить NC', '💎 Подписки и промокод', '⚡ Лимиты']),
+            'm:photo': ('📷 <b>Анализ фото</b>\n\nОтправьте фотографию с вопросом или без него. Нужна доступная модель с поддержкой изображений. Анализ фото через Polza пока не подключён.', []),
+            'm:docs': ('📄 <b>Документы</b>\n\nОтправьте файл в этот чат: PDF, DOCX, TXT, CSV, XLSX, JSON или исходный код.', []),
+            'back': '🏠 Главное меню',
+        },
+        'en': {
+            'm:generate': ('🎨 <b>Generation</b>\n\nIntegrations are under development.', ['🎨 Images', '🎬 Video', '🎵 Music', '🔊 Sounds', '🧊 3D', '🎙 Voice']),
+            'm:account': ('👤 <b>Profile and subscription</b>', ['👤 Profile', '🪙 Buy NC', '💎 Subscriptions and promo code', '⚡ Limits']),
+            'm:photo': ('📷 <b>Photo analysis</b>\n\nSend a photo with or without a question. An available image-capable model is required. Photo analysis through Polza is not yet connected.', []),
+            'm:docs': ('📄 <b>Documents</b>\n\nSend a file here: PDF, DOCX, TXT, CSV, XLSX, JSON, or source code.', []),
+            'back': '🏠 Main menu',
+        },
+        'kk': {
+            'm:generate': ('🎨 <b>Жасау</b>\n\nИнтеграциялар әзірленуде.', ['🎨 Суреттер', '🎬 Бейне', '🎵 Музыка', '🔊 Дыбыстар', '🧊 3D', '🎙 Дауыс']),
+            'm:account': ('👤 <b>Профиль және жазылым</b>', ['👤 Профиль', '🪙 NC сатып алу', '💎 Жазылымдар және промокод', '⚡ Лимиттер']),
+            'm:photo': ('📷 <b>Фото талдау</b>\n\nФотосуретті сұрақпен немесе сұрақсыз жіберіңіз. Суреттерді қолдайтын қолжетімді модель қажет. Polza арқылы фото талдау әлі қосылмаған.', []),
+            'm:docs': ('📄 <b>Құжаттар</b>\n\nОсы чатқа PDF, DOCX, TXT, CSV, XLSX, JSON файлын немесе бастапқы кодты жіберіңіз.', []),
+            'back': '🏠 Басты мәзір',
+        },
+    }
+    text, labels = sections[lang][callback.data]
+    targets = {'m:generate': ['m:gen_photo', 'm:video', 'm:music', 'm:sounds', 'm:s3d', 'm:voice'],
+               'm:account': ['m:profile', 's:buy_credits', 'm:subs', 'm:limits']}.get(callback.data, [])
     b = InlineKeyboardBuilder()
-    if data == "m:generate":
-        text = "🎨 <b>Генерации</b>\n\nИнтеграции пока в разработке."
-        for title, target in (("🎨 Изображения", "m:gen_photo"), ("🎬 Видео", "m:video"),
-                              ("🎵 Музыка", "m:music"), ("🔊 Звуки", "m:sounds"),
-                              ("🧊 3D", "m:s3d"), ("🎙 Голос", "m:voice")):
-            b.button(text=title, callback_data=target)
-    elif data == "m:account":
-        text = "👤 <b>Профиль и подписка</b>"
-        for title, target in (("👤 Профиль", "m:profile"), ("🪙 Купить NC", "s:buy_credits"), ("💎 Подписки и промокод", "m:subs"),
-                              ("⚡ Лимиты", "m:limits")):
-            b.button(text=title, callback_data=target)
-    elif data == "m:photo":
-        text = "📷 <b>Анализ фото</b>\n\nОтправьте фотографию с вопросом или без него. Нужна доступная модель с поддержкой изображений. Анализ фото через Polza пока не подключён."
-    else:
-        text = "📄 <b>Документы</b>\n\nОтправьте файл в этот чат: PDF, DOCX, TXT, CSV, XLSX, JSON или исходный код."
-    b.button(text="🏠 Главное меню", callback_data="m:menu")
+    for title, target in zip(labels, targets):
+        b.button(text=title, callback_data=target)
+    b.button(text=sections[lang]['back'], callback_data='m:menu')
     b.adjust(1)
-    await callback.message.edit_text(text, reply_markup=b.as_markup(), parse_mode="HTML")
+    try:
+        await callback.message.edit_text(text, reply_markup=b.as_markup(), parse_mode="HTML")
+    except TelegramBadRequest as exc:
+        if 'not modified' not in str(exc).lower():
+            await callback.message.answer(text, reply_markup=b.as_markup(), parse_mode="HTML")
     await callback.answer()
 
 

@@ -47,6 +47,18 @@ CHAT_HINT = (
 )
 
 
+CHAT_HINT_TRANSLATIONS = {
+    'en': ("💬 <b>AI chat</b>\n\nSend a message and the model will reply in this chat.\n"
+           "Requests use NC; cost depends on the model and request size.\n\n"
+           "🤖 Choose a model or keep AUTO.\n🧠 You can disable sending history in memory settings.\n"
+           "➕ /new — new chat · /models — model list"),
+    'kk': ("💬 <b>ЖИ чаты</b>\n\nХабарлама жіберіңіз — модель осы диалогта жауап береді.\n"
+           "Сұрауларға NC жұмсалады; құны модель мен сұрау көлеміне байланысты.\n\n"
+           "🤖 Модель таңдаңыз немесе AUTO қалдырыңыз.\n🧠 Жады баптауларында тарихты жіберуді өшіруге болады.\n"
+           "➕ /new — жаңа диалог · /models — модельдер тізімі"),
+}
+
+
 async def _send_ai_answer(
     message: Message,
     outcome: chat_service.ChatOutcome,
@@ -72,8 +84,10 @@ async def _send_ai_answer(
     if outcome.warnings:
         footer += "\nℹ️ " + "; ".join(outcome.warnings)
     label = outcome.model.slug if outcome.model else "AUTO"
+    from app.services.interface_language import language
+    lang = await language(session, user.telegram_id) if session is not None else 'ru'
     try:
-        await message.answer(footer, reply_markup=chat_kb(label))
+        await message.answer(footer, reply_markup=chat_kb(label, lang))
     except Exception:  # noqa: BLE001
         await message.answer(footer)
 
@@ -91,16 +105,20 @@ async def _show_chat(
         dialog = await session.get(Dialog, user.active_dialog_id)
         if dialog is not None and dialog.model_slug:
             model_label = dialog.model_slug
-    markup = chat_kb(model_label)
+    from app.services.interface_language import language
+    lang = await language(session, user.telegram_id)
+    markup = chat_kb(model_label, lang)
+    hint = CHAT_HINT_TRANSLATIONS.get(lang, CHAT_HINT)
     if isinstance(event, CallbackQuery):
         try:
-            await event.message.edit_text(CHAT_HINT, reply_markup=markup, parse_mode="HTML")
+            await event.message.edit_text(hint, reply_markup=markup, parse_mode="HTML")
             await event.answer()
-        except TelegramBadRequest:
-            await event.message.answer(CHAT_HINT, reply_markup=markup, parse_mode="HTML")
+        except TelegramBadRequest as exc:
+            if "not modified" not in str(exc).lower():
+                await event.message.answer(hint, reply_markup=markup, parse_mode="HTML")
             await event.answer()
     else:
-        await event.answer(CHAT_HINT, reply_markup=markup, parse_mode="HTML")
+        await event.answer(hint, reply_markup=markup, parse_mode="HTML")
 
 
 async def _finish_model_search(state: FSMContext | None) -> None:
@@ -166,11 +184,22 @@ async def cmd_new(
     dialog = await history_service.new_dialog(session, user)
     await session.commit()
     text = f"➕ Новый диалог создан (#{dialog.id}). Можете писать!"
+    from app.services.interface_language import language
+    lang = await language(session, user.telegram_id)
+    if lang == 'en':
+        text = f"➕ New chat created (#{dialog.id}). You can start writing!"
+    elif lang == 'kk':
+        text = f"➕ Жаңа диалог құрылды (#{dialog.id}). Жаза беріңіз!"
+    markup = chat_kb(dialog.model_slug or "AUTO", lang)
     if isinstance(event, CallbackQuery):
-        await event.answer("Новый диалог создан", show_alert=False)
-        await event.message.answer(text, reply_markup=chat_kb(dialog.model_slug or "AUTO"))
+        try:
+            await event.message.edit_text(text, reply_markup=markup, parse_mode=None)
+        except TelegramBadRequest as exc:
+            if 'not modified' not in str(exc).lower():
+                await event.message.answer(text, reply_markup=markup, parse_mode=None)
+        await event.answer()
     else:
-        await event.answer(text, reply_markup=chat_kb(dialog.model_slug or "AUTO"))
+        await event.answer(text, reply_markup=markup, parse_mode=None)
 
 
 @router.message(Command("models"))
@@ -351,8 +380,9 @@ async def _show_models(
         try:
             await event.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
             await event.answer()
-        except TelegramBadRequest:
-            await event.message.answer(text, reply_markup=markup, parse_mode="HTML")
+        except TelegramBadRequest as exc:
+            if "not modified" not in str(exc).lower():
+                await event.message.answer(text, reply_markup=markup, parse_mode="HTML")
             await event.answer()
     else:
         await event.answer(text, reply_markup=markup, parse_mode="HTML")
@@ -503,8 +533,9 @@ async def _show_dialogs(
     try:
         await callback.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
         await callback.answer()
-    except TelegramBadRequest:
-        await callback.message.answer(text, reply_markup=markup, parse_mode="HTML")
+    except TelegramBadRequest as exc:
+        if "not modified" not in str(exc).lower():
+            await callback.message.answer(text, reply_markup=markup, parse_mode="HTML")
         await callback.answer()
 
 
@@ -622,7 +653,9 @@ async def cb_regen(
         footer += f" · {outcome.latency_ms / 1000:.1f} c"
     if outcome.warnings:
         footer += "\nℹ️ " + "; ".join(outcome.warnings)
-    await callback.message.answer(footer, reply_markup=chat_kb(outcome.model.slug if outcome.model else "AUTO"))
+    from app.services.interface_language import language
+    lang = await language(session, user.telegram_id)
+    await callback.message.answer(footer, reply_markup=chat_kb(outcome.model.slug if outcome.model else "AUTO", lang))
 
 
 @router.callback_query(F.data == "c:lenmenu")

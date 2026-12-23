@@ -104,3 +104,55 @@ async def test_language_selection_persists_and_translates_main_menu(session, use
     assert 'Баптаулар' in [b.text for row in markup.inline_keyboard for b in row if b.callback_data == 'm:settings'][0]
     text = await start.menu_text(session, user, settings)
     assert 'Сәлем' in text
+
+
+async def test_chat_and_currency_screens_use_selected_language(session, user_factory, settings):
+    from app.services.settings_service import set_value
+    user = await user_factory(user_id=77308)
+    await set_value(session, f'interface_language:{user.telegram_id}', 'en')
+    cb = callback('m:chat')
+    cb.message.chat = SimpleNamespace(type='private', id=user.telegram_id)
+    # Используем настоящий aiogram CallbackQuery-путь через isinstаnce не требуется для проверки клавиатуры.
+    keyboard = chat_kb('AUTO', 'en')
+    assert 'Model' in keyboard.inline_keyboard[0][0].text
+    await settings_handler.currencies_menu(cb, session, user)
+    assert 'Display currency' in cb.message.edit_text.await_args.args[0]
+    await set_value(session, f'interface_language:{user.telegram_id}', 'kk')
+    await settings_handler.currencies_menu(cb, session, user)
+    assert 'Көрсету валютасы' in cb.message.edit_text.await_args.args[0]
+
+
+async def test_translated_chat_profile_and_sections(session, user_factory, settings):
+    from app.services.settings_service import set_value
+    user = await user_factory(user_id=77309)
+    await set_value(session, f'interface_language:{user.telegram_id}', 'en')
+    event = SimpleNamespace(answer=AsyncMock())
+    await chat._show_chat(event, session, user, settings)
+    assert '<b>AI chat</b>' in event.answer.await_args.args[0]
+    markup = event.answer.await_args.kwargs['reply_markup']
+    assert 'Model' in markup.inline_keyboard[0][0].text
+    cb = callback('m:profile')
+    await profile.show_profile(cb, session, user, settings)
+    assert '<b>Profile</b>' in cb.message.edit_text.await_args.args[0]
+    cb.data = 'm:docs'
+    await start.cb_section(cb, session, user)
+    assert '<b>Documents</b>' in cb.message.edit_text.await_args.args[0]
+    await set_value(session, f'interface_language:{user.telegram_id}', 'kk')
+    await chat._show_chat(event, session, user, settings)
+    assert '<b>ЖИ чаты</b>' in event.answer.await_args.args[0]
+    await start.cb_section(cb, session, user)
+    assert '<b>Құжаттар</b>' in cb.message.edit_text.await_args.args[0]
+
+
+async def test_subscriptions_show_actual_prices_and_credits_in_english_and_kazakh(session, user_factory, settings):
+    from app.services.settings_service import set_value
+    user = await user_factory(user_id=77310)
+    cb = callback('m:subs')
+    for lang, title in [('en', 'Subscriptions and NC'), ('kk', 'Жазылымдар және NC')]:
+        await set_value(session, f'interface_language:{user.telegram_id}', lang)
+        await subscriptions.show_subscriptions(cb, session, user, settings)
+        text = cb.message.edit_text.await_args.args[0]
+        assert title in text and '9 ⭐' in text and '168' in text
+        assert str(settings.trial_credits) in text and str(settings.premium_credits) in text
+        await subscriptions.cb_plans(cb, session, user, settings)
+        assert str(settings.pro_credits) in cb.message.edit_text.await_args.args[0]
