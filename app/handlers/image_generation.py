@@ -22,6 +22,9 @@ router = Router(name='image_generation')
 _pending: dict[int, tuple[str, float, str, str | None]] = {}
 _locks: dict[int, asyncio.Lock] = {}
 _tracking: dict[str, SimpleNamespace] = {}
+_catalogs: dict[int, tuple[str, float, list]] = {}
+_selected: dict[int, tuple[str, polza_image.ImageModel]] = {}
+CATALOG_PAGE = 7
 POLL_INTERVAL = 5
 POLL_ATTEMPTS = 60
 
@@ -50,14 +53,17 @@ async def image_command(message: Message, session, user, settings):
         return
     token = secrets.token_urlsafe(12)
     _pending[user.telegram_id] = (token, time.monotonic() + 120, prompt, None)
+    _catalogs.pop(user.telegram_id, None)
+    _selected.pop(user.telegram_id, None)
     from app.services.display_currency import format_balance
     b = InlineKeyboardBuilder()
     reserves = []
     for key, model in polza_image.MODELS.items():
         amount = await format_balance(session, user.telegram_id, media_billing.rub_to_nc(model.max_rub))
         reserves.append(f'• {escape(model.label)}: резерв {escape(amount)}')
-        label = '💰 Z-Image — дешевле' if key == polza_image.DEFAULT_MODEL else model.label
+        label = f'💰 {model.label} — меньше резерв' if key == polza_image.DEFAULT_MODEL else model.label
         b.button(text=label, callback_data=f'ig:model:{token}:{key}')
+    b.button(text='📋 Все модели Polza по стоимости', callback_data=f'ig:catalog:{token}:0')
     b.button(text='Отмена', callback_data='ig:cancel:' + token)
     b.adjust(1)
     await message.answer('🎨 <b>Выберите модель для одного изображения</b>\n\n'
@@ -67,7 +73,7 @@ async def image_command(message: Message, session, user, settings):
         reply_markup=b.as_markup(), parse_mode='HTML')
 
 
-@router.callback_query(F.data.regexp(r'^ig:model:[A-Za-z0-9_-]{16}:(z|seed)$'))
+@router.callback_query(F.data.regexp(r'^ig:model:[A-Za-z0-9_-]{16}:(flux|z|seed)$'))
 async def image_model(callback: CallbackQuery, session, user, settings):
     if not _owner_private(callback, user, settings):
         await callback.answer('Нет доступа.', show_alert=True)
@@ -81,9 +87,18 @@ async def image_model(callback: CallbackQuery, session, user, settings):
     if model is None:
         await callback.answer('Модель недоступна.', show_alert=True)
         return
-    # Новый токен не позволяет старому подтверждению оплатить другую модель.
+    await _confirm_model(callback, session, user, pending, model, model_key)
+
+
+async def _confirm_model(callback, session, user, pending, model, model_key):
+    # Одноразовый токен привязывает выбранную модель и сумму к подтверждению.
     confirm_token = secrets.token_urlsafe(12)
     _pending[user.telegram_id] = (confirm_token, pending[1], pending[2], model_key)
+    if model_key == 'catalog':
+        _selected[user.telegram_id] = (confirm_token, model)
+    else:
+        _selected.pop(user.telegram_id, None)
+    _catalogs.pop(user.telegram_id, None)
     from app.services.display_currency import format_balance
     reserve = await format_balance(session, user.telegram_id, media_billing.rub_to_nc(model.max_rub))
     b = InlineKeyboardBuilder()
@@ -96,8 +111,90 @@ async def image_model(callback: CallbackQuery, session, user, settings):
         'Описание будет отправлено в Polza и её поставщику. '
         f'Резерв: {escape(reserve)}. Перед отправкой проверяется актуальный тариф выбранной модели. '
         'Автоматических повторов генерации нет. При обрыве или неизвестной стоимости резерв останется до ручной сверки. '
-        'Стоимость у провайдера может отличаться; подтверждение действует до истечения исходных 2 минут.',
+        'Стоимость у провайдера может отличаться; подтверждение действует до истечения срока выбора.',
         reply_markup=b.as_markup(), parse_mode='HTML')
+
+
+@router.callback_query(F.data.regexp(r'^ig:catalog:[A-Za-z0-9_-]{16}:\d{1,4}$'))
+async def image_catalog(callback: CallbackQuery, session, user, settings):
+    if not _owner_private(callback, user, settings):
+        await callback.answer('Нет доступа.', show_alert=True)
+        return
+    _, _, token, raw_page = callback.data.split(':')
+    pending = _pending.get(user.telegram_id)
+    if not pending or pending[0] != token or pending[1] < time.monotonic() or pending[3] is not None:
+        await callback.answer('Выбор истёк. Отправьте /image заново.', show_alert=True)
+        return
+    saved = _catalogs.get(user.telegram_id)
+    if not saved or saved[0] != token or saved[1] < time.monotonic():
+        await callback.answer('Загружаю каталог…')
+        try:
+            entries = await polza_image.fetch_image_catalog(session, settings)
+        except polza_image.ImageError as exc:
+            await callback.message.answer(escape(str(exc)), parse_mode='HTML')
+            return
+        # Пока каталог загружался, пользователь мог отменить или выбрать другое.
+        if _pending.get(user.telegram_id) != pending:
+            return
+        expires = time.monotonic() + 600
+        _pending[user.telegram_id] = (token, expires, pending[2], None)
+        _catalogs[user.telegram_id] = (token, expires, entries)
+    else:
+        entries = saved[2]
+        await callback.answer()
+    pages = max(1, (len(entries) + CATALOG_PAGE - 1) // CATALOG_PAGE)
+    page = min(int(raw_page), pages - 1)
+    from app.services.display_currency import format_balance
+    b = InlineKeyboardBuilder()
+    lines = []
+    for index in range(page * CATALOG_PAGE, min((page + 1) * CATALOG_PAGE, len(entries))):
+        entry = entries[index]
+        if entry.starting_rub is None:
+            price = 'цена не определена'
+        else:
+            amount = await format_balance(session, user.telegram_id, media_billing.rub_to_nc(entry.starting_rub))
+            price = ('от ' if entry.conditional else '') + amount
+        available = '✅ можно выбрать' if entry.model else '⚪ пока не подключена'
+        lines.append(f'{index + 1}. {escape(entry.label)} (<code>{escape(entry.slug)}</code>) — {escape(price)}; {available}')
+        action = 'pick' if entry.model else 'unavailable'
+        b.button(text=f"{'✅' if entry.model else '⚪'} {entry.label[:38]}", callback_data=f'ig:{action}:{token}:{index}')
+    if page:
+        b.button(text='⬅️ Предыдущая', callback_data=f'ig:catalog:{token}:{page - 1}')
+    if page + 1 < pages:
+        b.button(text='➡️ Следующая', callback_data=f'ig:catalog:{token}:{page + 1}')
+    b.button(text='Отмена', callback_data='ig:cancel:' + token)
+    b.adjust(1)
+    text = (f'📋 <b>Модели изображений Polza</b> · {page + 1}/{pages} · всего {len(entries)}\n\n'
+            + ('\n'.join(lines) if lines else 'Каталог пуст.')
+            + '\n\nСортировка по минимальной известной цене каталога; «от» зависит от параметров и поставщика. '
+              'Это ориентиры, не окончательное списание. Цены без надёжного сравнения — в конце. '
+              'Запустить можно только модели с понятным тарифом и параметрами; остальные показаны без имитации работы.')
+    try:
+        await callback.message.edit_text(text, reply_markup=b.as_markup(), parse_mode='HTML')
+    except Exception:
+        await callback.message.answer(text, reply_markup=b.as_markup(), parse_mode='HTML')
+
+
+@router.callback_query(F.data.regexp(r'^ig:(pick|unavailable):[A-Za-z0-9_-]{16}:\d{1,4}$'))
+async def image_catalog_pick(callback: CallbackQuery, session, user, settings):
+    if not _owner_private(callback, user, settings):
+        await callback.answer('Нет доступа.', show_alert=True)
+        return
+    _, action, token, raw_index = callback.data.split(':')
+    pending, saved = _pending.get(user.telegram_id), _catalogs.get(user.telegram_id)
+    if (not pending or pending[0] != token or pending[1] < time.monotonic() or pending[3] is not None
+            or not saved or saved[0] != token or saved[1] < time.monotonic()):
+        await callback.answer('Каталог истёк. Отправьте /image заново.', show_alert=True)
+        return
+    index = int(raw_index)
+    if index >= len(saved[2]):
+        await callback.answer('Модель не найдена.', show_alert=True)
+        return
+    entry = saved[2][index]
+    if action != 'pick' or entry.model is None:
+        await callback.answer('Модель в каталоге есть, но безопасный тариф или параметры для запуска не подтверждены.', show_alert=True)
+        return
+    await _confirm_model(callback, session, user, pending, entry.model, 'catalog')
 
 
 @router.callback_query(F.data.regexp(r'^ig:cancel:[A-Za-z0-9_-]{16}$'))
@@ -111,6 +208,8 @@ async def image_cancel(callback: CallbackQuery, user, settings):
         await callback.answer('Подтверждение уже использовано или истекло.', show_alert=True)
         return
     _pending.pop(user.telegram_id, None)
+    _catalogs.pop(user.telegram_id, None)
+    _selected.pop(user.telegram_id, None)
     await callback.answer('Отменено. Запрос не отправлен.')
     await callback.message.answer('Генерация отменена; новый запрос не отправлен.')
 
@@ -122,8 +221,10 @@ async def image_start(callback: CallbackQuery, session, user, settings):
         return
     token = callback.data.rsplit(':', 1)[1]
     pending = _pending.get(user.telegram_id)
+    selected = _selected.get(user.telegram_id)
+    is_catalog = bool(pending and pending[3] == 'catalog' and selected and selected[0] == token)
     if (not pending or pending[0] != token or pending[1] < time.monotonic()
-            or pending[3] not in polza_image.MODELS):
+            or (pending[3] not in polza_image.MODELS and not is_catalog)):
         await callback.answer('Подтверждение истекло или уже использовано.', show_alert=True)
         return
     lock = _locks.setdefault(user.telegram_id, asyncio.Lock())
@@ -131,11 +232,13 @@ async def image_start(callback: CallbackQuery, session, user, settings):
         await callback.answer('Предыдущий запрос ещё отправляется.', show_alert=True)
         return
     _pending.pop(user.telegram_id, None)
+    _selected.pop(user.telegram_id, None)
     job_id = secrets.token_hex(16)
     await callback.answer('Отправляю одно задание…')
     async with lock:
         try:
-            status, url = await polza_image.start(session, user, settings, pending[2], job_id, model_key=pending[3])
+            kwargs = {'quoted_model': selected[1]} if is_catalog else {'model_key': pending[3]}
+            status, url = await polza_image.start(session, user, settings, pending[2], job_id, **kwargs)
         except polza_image.ImageError as exc:
             await callback.message.answer(str(exc), reply_markup=result_kb(job_id))
             return

@@ -187,7 +187,7 @@ async def test_cheaper_model_uses_its_own_catalog_and_smaller_reserve(session, u
         return httpx.Response(200, json={'id': 'gen_z1', 'status': 'pending'})
     use_transport(monkeypatch, handler)
     job_id = '2' * 32
-    assert await image.start(session, user, settings, 'кот', job_id) == ('processing', None)
+    assert await image.start(session, user, settings, 'кот', job_id, model_key='z') == ('processing', None)
     job = await session.get(MediaBillingJob, job_id, populate_existing=True)
     assert job.reserved_nc == image.media_billing.rub_to_nc('1.4')
     await session.refresh(user)
@@ -218,3 +218,147 @@ async def test_unsupported_model_key_cannot_reach_network(session, user_factory,
     with pytest.raises(image.ImageError):
         await image.start(session, user, settings, 'кот', '4' * 32, model_key='../../unknown')
     assert requests == []
+
+
+def flux_catalog(cost='1.20'):
+    return {'id': image.MODELS['flux'].slug, 'name': 'FLUX', 'type': 'image',
+            'providers': [{'name': 'mie', 'pricing': {'currency': 'RUB', 'unitParam': 'max_images',
+                'tiers': [{'conditions': [], 'cost_rub': '4.875'},
+                          {'conditions': ['image_resolution=1K'], 'cost_rub': cost},
+                          {'conditions': ['image_resolution=2K'], 'cost_rub': '1.875'},
+                          {'conditions': ['image_resolution=4K'], 'cost_rub': '4.875'}]}}]}
+
+
+def dynamic_item(slug='test/model', price='2.00', name='Test model'):
+    return {'id': slug, 'name': name, 'type': 'image', 'endpoints': ['/api/v1/media'],
+            'providers': [{'name': 'testprovider', 'pricing': {'currency': 'RUB', 'per_request': price},
+                'parameters': {'prompt': {'required': True, 'max_length': 1000},
+                               'aspect_ratio': {'values': ['1:1']},
+                               'max_images': {'min': 1, 'max': 1}, 'images': {'min': 0, 'max': 0}}}]}
+
+
+def test_catalog_sorts_known_prices_and_unknown_last_and_limits_launch():
+    unsupported = dynamic_item('test/tiers', name='Tiered')
+    unsupported['providers'][0]['pricing'] = {'currency': 'RUB', 'tiers': [
+        {'conditions': ['unknown=yes'], 'cost_rub': '0.50'}]}
+    unknown = dynamic_item('test/token', name='Unknown')
+    unknown['providers'][0]['pricing'] = {'currency': 'RUB', 'image_output_per_million': '7'}
+    body = {'data': [unknown, dynamic_item(), z_catalog(), flux_catalog(), unsupported]}
+    entries = image.parse_image_catalog(body)
+    assert [e.slug for e in entries] == ['test/tiers', image.MODELS['flux'].slug, image.MODELS['z'].slug, 'test/model', 'test/token']
+    assert entries[0].conditional and entries[0].model is None
+    assert entries[1].model == image.MODELS['flux']
+    assert entries[2].model == image.MODELS['z']
+    assert entries[3].model.dynamic and entries[3].model.max_rub == Decimal('2')
+    assert entries[4].starting_rub is None and entries[4].model is None
+
+
+def test_flux_rejects_new_or_ambiguous_tiers():
+    model = image.MODELS['flux']
+    assert image.validate_catalog(flux_catalog(), model) == Decimal('1.2')
+    for mutation in ('over', 'unknown', 'missing', 'duplicate', 'extra_charge'):
+        body = flux_catalog('1.21' if mutation == 'over' else '1.20')
+        pricing = body['providers'][0]['pricing']
+        if mutation == 'unknown':
+            pricing['tiers'][1]['conditions'].append('quality=high')
+        elif mutation == 'missing':
+            pricing['tiers'].pop()
+        elif mutation == 'duplicate':
+            pricing['tiers'][0]['conditions'] = ['image_resolution=1K']
+        elif mutation == 'extra_charge':
+            pricing['per_request'] = '0.5'
+        with pytest.raises(image.ImageError):
+            image.validate_catalog(body, model)
+
+
+async def test_flux_one_image_price_and_payload(session, user_factory, settings, monkeypatch):
+    user = await prepare(session, user_factory, settings)
+    def handler(request):
+        if request.method == 'GET':
+            return httpx.Response(200, json=flux_catalog())
+        payload = __import__('json').loads(request.content)
+        assert payload['model'] == image.MODELS['flux'].slug
+        assert payload['input']['image_resolution'] == '1K' and payload['input']['max_images'] == 1
+        return httpx.Response(200, json={'id': 'gen_flux', 'status': 'pending'})
+    use_transport(monkeypatch, handler)
+    job_id = '5' * 32
+    assert await image.start(session, user, settings, 'кот', job_id, model_key='flux') == ('processing', None)
+    job = await session.get(MediaBillingJob, job_id, populate_existing=True)
+    assert job.reserved_nc == image.media_billing.rub_to_nc('1.2')
+
+
+async def test_dynamic_model_revalidates_price_and_parameters_before_post(session, user_factory, settings, monkeypatch):
+    user = await prepare(session, user_factory, settings)
+    original = dynamic_item()
+    quote = image.parse_image_catalog({'data': [original]})[0].model
+    altered = dynamic_item(price='2.01')
+    requests = []
+    def handler(request):
+        requests.append(request.method)
+        return httpx.Response(200, json=altered)
+    use_transport(monkeypatch, handler)
+    with pytest.raises(image.ImageError):
+        await image.start(session, user, settings, 'кот', '6' * 32, quoted_model=quote)
+    assert requests == ['GET']
+    assert await session.get(MediaBillingJob, '6' * 32) is None
+
+
+def test_dynamic_model_denies_unknown_output_count_or_input_requirements():
+    for param, value in [('n', {'default': 4}), ('images', {'required': True, 'min': 1}),
+                         ('mask', {'required': True}), ('max_images', {'min': 2, 'max': 4})]:
+        body = dynamic_item()
+        body['providers'][0]['parameters'][param] = value
+        assert image.parse_image_catalog({'data': [body]})[0].model is None
+
+
+async def test_dynamic_model_sends_exact_quote_once(session, user_factory, settings, monkeypatch):
+    user = await prepare(session, user_factory, settings)
+    body = dynamic_item('vendor/model:version', '2.00')
+    quote = image.parse_image_catalog({'data': [body]})[0].model
+    methods = []
+    def handler(request):
+        methods.append(request.method)
+        if request.method == 'GET':
+            assert request.url.path.endswith('/models/vendor/model:version')
+            return httpx.Response(200, json=body)
+        payload = __import__('json').loads(request.content)
+        assert payload['model'] == 'vendor/model:version'
+        assert payload['input']['max_images'] == 1
+        assert payload['provider']['only'] == ['testprovider']
+        assert payload['provider']['allow_fallbacks'] is False
+        return httpx.Response(200, json={'id': 'gen_dynamic', 'status': 'pending'})
+    use_transport(monkeypatch, handler)
+    job_id = '7' * 32
+    assert await image.start(session, user, settings, 'кот', job_id, quoted_model=quote) == ('processing', None)
+    assert methods == ['GET', 'POST']
+    job = await session.get(MediaBillingJob, job_id, populate_existing=True)
+    assert job.reserved_nc == image.media_billing.rub_to_nc(2)
+
+
+async def test_dynamic_changed_required_fields_blocks_post(session, user_factory, settings, monkeypatch):
+    user = await prepare(session, user_factory, settings)
+    quote = image.parse_image_catalog({'data': [dynamic_item()]})[0].model
+    changed = dynamic_item()
+    changed['providers'][0]['parameters']['mask'] = {'required': True}
+    methods = []
+    def handler(request):
+        methods.append(request.method)
+        return httpx.Response(200, json=changed)
+    use_transport(monkeypatch, handler)
+    with pytest.raises(image.ImageError):
+        await image.start(session, user, settings, 'кот', '8' * 32, quoted_model=quote)
+    assert methods == ['GET']
+
+
+def test_catalog_rejects_truncation_or_ambiguous_ids():
+    with pytest.raises(image.ImageError):
+        image.parse_image_catalog({'data': [dynamic_item()] * 1501})
+    with pytest.raises(image.ImageError):
+        image.parse_image_catalog({'data': [dynamic_item(), dynamic_item()]})
+
+
+def test_starting_price_does_not_hide_extra_charges():
+    item = dynamic_item()
+    item['providers'][0]['pricing']['prompt_per_million'] = '1'
+    entry = image.parse_image_catalog({'data': [item]})[0]
+    assert entry.starting_rub is None and entry.model is None
