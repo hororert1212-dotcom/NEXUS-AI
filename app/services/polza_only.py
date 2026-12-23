@@ -10,9 +10,19 @@ CATALOG_KEY = 'provider_policy_polza_catalog_loaded_v1'
 
 
 async def apply(session, settings):
-    if await get_raw(session, POLICY_KEY):
-        return False
+    already_applied = bool(await get_raw(session, POLICY_KEY))
     providers = list((await session.execute(select(Provider))).scalars())
+    if already_applied:
+        # Случайно повторно включённые старые записи остаются сохранены, но не работают.
+        changed = False
+        for provider in providers:
+            if provider.name != 'polza' and provider.enabled:
+                provider.enabled = False
+                changed = True
+        if changed:
+            await session.commit()
+            registry.clear_adapters()
+        return False
     polza = next((p for p in providers if p.name == 'polza'), None)
     if polza is None:
         return False

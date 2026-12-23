@@ -42,3 +42,33 @@ async def test_catalog_refresh_retries_and_marks_only_success(session, settings,
     assert await get_raw(session, polza_only.CATALOG_KEY) == 'true'
     await polza_only.refresh_catalog(session, settings)
     assert fetch.await_count == 2 and sync.await_count == 1
+
+
+async def test_reapplies_disabled_legacy_without_changing_polza_or_snapshot(session, settings):
+    await polza_only.apply(session, settings)
+    old = (await session.execute(select(Provider).where(Provider.name == 'openai'))).scalar_one()
+    polza = (await session.execute(select(Provider).where(Provider.name == 'polza'))).scalar_one()
+    snapshot = await get_raw(session, 'provider_policy_previous_enabled_v1')
+    old.enabled = True
+    polza.enabled = False
+    await session.commit()
+    assert not await polza_only.apply(session, settings)
+    assert not old.enabled and not polza.enabled
+    assert snapshot == await get_raw(session, 'provider_policy_previous_enabled_v1')
+
+
+async def test_old_callbacks_cannot_open_legacy_records(session, user_factory, settings):
+    from types import SimpleNamespace
+    from app.database.models import AIModel
+    from app.admin import providers as admin
+    await polza_only.apply(session, settings)
+    owner = await user_factory(user_id=settings.owner_id)
+    legacy = (await session.execute(select(Provider).where(Provider.name == 'openai'))).scalar_one()
+    model = (await session.execute(select(AIModel).where(AIModel.provider_id == legacy.id).limit(1))).scalar_one()
+    cb = SimpleNamespace(data=f'a:api:{legacy.id}:test', answer=AsyncMock())
+    await admin.cb_api(cb, session, owner, settings, SimpleNamespace())
+    assert 'скрыто' in cb.answer.await_args.args[0]
+    cb = SimpleNamespace(data=f'a:m:{model.id}:del_yes', answer=AsyncMock())
+    await admin.cb_model_actions(cb, session, owner, settings, SimpleNamespace())
+    assert 'скрыта' in cb.answer.await_args.args[0]
+    assert await session.get(AIModel, model.id) is not None

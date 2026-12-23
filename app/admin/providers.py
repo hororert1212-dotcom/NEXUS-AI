@@ -139,8 +139,13 @@ async def _dispatch(
     action = parts[3] if len(parts) > 3 else None
 
     provider = await session.get(Provider, provider_id)
-    if provider is None and action != "test":
+    if provider is None:
         await callback.answer("Подключение не найдено", show_alert=True)
+        return
+    from app.services.polza_only import POLICY_KEY
+    from app.services.settings_service import get_raw
+    if provider.name != 'polza' and await get_raw(session, POLICY_KEY):
+        await callback.answer('Старое подключение скрыто: используется только Polza.', show_alert=True)
         return
 
     if action is None:
@@ -765,6 +770,11 @@ async def cb_model_actions(
         await callback.answer("Модель не найдена", show_alert=True)
         return
     provider = await session.get(Provider, model.provider_id)
+    from app.services.polza_only import POLICY_KEY
+    from app.services.settings_service import get_raw
+    if provider is None or (provider.name != 'polza' and await get_raw(session, POLICY_KEY)):
+        await callback.answer('Старая модель скрыта: используется только Polza.', show_alert=True)
+        return
 
     if action is None:
         await _show_model_card(callback, session, user, settings, model, provider)

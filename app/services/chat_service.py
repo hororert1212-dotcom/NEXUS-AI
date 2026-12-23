@@ -146,9 +146,22 @@ async def handle_text(
     payer_id = payer_id if payer_id is not None else user.telegram_id
     plan = limits_service.effective_plan(user, settings).value
     task = capabilities.detect_task(text)
-    model, provider, reason = await router.pick_model(
-        session, plan, settings, task=task, preferred_slug=preferred_slug
-    )
+    if kind == "model_check" and require_preferred and preferred_slug:
+        # Только диагностика может повторно проверить ранее недоступную модель.
+        model, provider = await registry.get_model(session, preferred_slug)
+        from app.ai.pricing import is_polza
+        if not (model and provider and model.enabled and provider.enabled
+                and is_polza(provider) and registry.is_configured(provider, settings)):
+            return ChatOutcome(ok=False, error_kind="no_model", user_error="Модель недоступна.")
+        try:
+            registry.ensure_access(model, plan)
+        except registry.ModelAccessError:
+            return ChatOutcome(ok=False, error_kind="no_model", user_error="Модель недоступна на тарифе.")
+        reason = "diagnostic"
+    else:
+        model, provider, reason = await router.pick_model(
+            session, plan, settings, task=task, preferred_slug=preferred_slug
+        )
     if model is None or provider is None:
         return ChatOutcome(ok=False, error_kind="no_model", user_error=reason)
     if require_preferred and preferred_slug and model.slug != preferred_slug:

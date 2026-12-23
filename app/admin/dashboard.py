@@ -162,9 +162,9 @@ async def cb_model_check_preview(callback: CallbackQuery, session: "AsyncSession
         await callback.answer("Проверка уже выполняется.", show_alert=True)
         return
     from app.services import model_check
-    selected, updated = await model_check.candidates(session, user, settings)
+    selected, skipped = await model_check.candidates(session, user, settings)
     if not selected:
-        await callback.answer("Нет доступных моделей в рейтинге Polza. Обновите каталог и рейтинг.", show_alert=True)
+        await callback.answer("Нет подключённых моделей с подтверждёнными тарифами Polza. Обновите каталог и проверьте ключ.", show_alert=True)
         return
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     token = secrets.token_urlsafe(8)
@@ -175,9 +175,9 @@ async def cb_model_check_preview(callback: CallbackQuery, session: "AsyncSession
     b.adjust(1)
     await callback.answer()
     await callback.message.answer(
-        f"⚠️ Будет проверено до {len(selected)} доступных моделей из топ-20 Polza "
-        f"(рейтинг от {updated or 'неизвестной даты'}, не мировой рейтинг). "
-        "Для каждой отправится реальный запрос «Привет» с лимитом 8 выходных токенов. "
+        f"⚠️ Будет проверено до {len(selected)} подключённых текстовых моделей Polza. "
+        f"Пропущено до запуска: {skipped} (отключены, нет доступа или подтверждённой цены). "
+        "Для каждой отправится реальный запрос «Привет» с лимитом 16 выходных токенов. "
         "Это платно: NC списываются с владельца по действующим правилам, "
         "а Polza может учесть расходы даже при ошибке или таймауте. Итоговая цена заранее не гарантирована. "
         "История чата не используется и не сохраняется. Проверка последовательная и может занять несколько минут. "
@@ -214,7 +214,7 @@ async def cb_model_check_run(callback: CallbackQuery, session: "AsyncSession", u
         # Если предупреждение нельзя заменить, платные запросы не запускаются.
         await callback.message.edit_text("⏳ Проверяю модели Polza: 0 / " + str(len(confirmation[2])))
         try:
-            await log_action(session, user, settings, "model_check", "provider", "polza", "проверка топ-20")
+            await log_action(session, user, settings, "model_check", "provider", "polza", "проверка всех моделей")
             await session.commit()
         except Exception:
             await session.rollback()
@@ -227,10 +227,13 @@ async def cb_model_check_run(callback: CallbackQuery, session: "AsyncSession", u
             except Exception:
                 pass
         report = await model_check.run(session, user, settings, confirmation[2], progress)
+        pages = model_check.report_pages(report)
         try:
-            await callback.message.edit_text(report, parse_mode="HTML")
+            await callback.message.edit_text(pages[0], parse_mode="HTML")
         except Exception:
-            await callback.message.answer(report, parse_mode="HTML")
+            await callback.message.answer(pages[0], parse_mode="HTML")
+        for page in pages[1:]:
+            await callback.message.answer(page, parse_mode="HTML")
 
 
 # ------------------------------------------------- групповые подменю панели
