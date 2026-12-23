@@ -17,6 +17,9 @@ async def test_confirmation_is_single_use_and_does_not_leak_prompt(monkeypatch):
     monkeypatch.setattr(display_currency, 'format_balance', AsyncMock(return_value='1 NC'))
     await ui.image_command(message, session, user, None)
     token = ui._pending[user.telegram_id][0]
+    selected = cb('ig:model:' + token + ':z')
+    await ui.image_model(selected, session, user, None)
+    token = ui._pending[user.telegram_id][0]
     monkeypatch.setattr(ui.polza_image, 'start', AsyncMock(return_value=('processing', None)))
     monkeypatch.setattr(ui, 'start_tracking', lambda *args: None)
     callback = cb('ig:start:' + token)
@@ -24,6 +27,7 @@ async def test_confirmation_is_single_use_and_does_not_leak_prompt(monkeypatch):
     await ui.image_start(callback, session, user, None)
     ui.polza_image.start.assert_awaited_once()
     assert ui.polza_image.start.await_args.args[3] == 'кот'
+    assert ui.polza_image.start.await_args.kwargs['model_key'] == 'z'
     assert 'уже использовано' in callback.answer.await_args.args[0]
     assert 'кот' not in callback.message.answer.await_args.args[0]
 
@@ -31,7 +35,7 @@ async def test_confirmation_is_single_use_and_does_not_leak_prompt(monkeypatch):
 async def test_cancel_invalidates_confirmation(monkeypatch):
     user = SimpleNamespace(telegram_id=13)
     monkeypatch.setattr(ui, '_owner_private', lambda *_: True)
-    ui._pending[user.telegram_id] = ('abc', 999999999999, 'кот')
+    ui._pending[user.telegram_id] = ('abc', 999999999999, 'кот', None)
     await ui.image_cancel(cb('ig:cancel:abc'), user, None)
     assert user.telegram_id not in ui._pending
     start = AsyncMock()
@@ -163,3 +167,38 @@ async def test_review_amount_is_not_presented_as_final_charge(session, user_fact
     text = message.answer.await_args.args[0]
     assert 'Удержан резерв' in text and 'Расчёт по данным провайдера' in text
     assert 'итоговое списание требует сверки' in text and 'Списано:' not in text
+
+
+async def test_choose_each_model_with_separate_confirmation_and_no_substitution(monkeypatch):
+    from app.services import display_currency
+    user = SimpleNamespace(telegram_id=31)
+    monkeypatch.setattr(ui, '_owner_private', lambda *_: True)
+    monkeypatch.setattr(display_currency, 'format_balance', AsyncMock(side_effect=lambda s, u, amount: f'{amount} NC'))
+    session = SimpleNamespace(get=AsyncMock(return_value=None))
+    message = SimpleNamespace(text='/image кот', answer=AsyncMock())
+    start = AsyncMock(return_value=('processing', None))
+    monkeypatch.setattr(ui.polza_image, 'start', start)
+    monkeypatch.setattr(ui, 'start_tracking', lambda *args: None)
+    await ui.image_command(message, session, user, None)
+    markup = message.answer.await_args.kwargs['reply_markup']
+    buttons = [button for row in markup.inline_keyboard for button in row]
+    assert 'Z-Image' in buttons[0].text and 'дешевле' in buttons[0].text
+    assert 'Seedream' in buttons[1].text
+    text = message.answer.await_args.args[0]
+    assert '3162.651 NC' in text and '6777.109 NC' in text
+    token = ui._pending[user.telegram_id][0]
+    initial = cb('ig:start:' + token)
+    await ui.image_start(initial, session, user, None)
+    start.assert_not_awaited()
+    selected = cb('ig:model:' + token + ':seed')
+    await ui.image_model(selected, session, user, None)
+    confirmed = ui._pending[user.telegram_id][0]
+    assert confirmed != token
+    assert 'Seedream' in selected.message.answer.await_args.args[0]
+    changed = cb('ig:model:' + token + ':z')
+    await ui.image_model(changed, session, user, None)
+    assert ui._pending[user.telegram_id][3] == 'seed'
+    assert 'истёк' in changed.answer.await_args.args[0]
+    await ui.image_start(cb('ig:start:' + confirmed), session, user, None)
+    start.assert_awaited_once()
+    assert start.await_args.kwargs['model_key'] == 'seed'

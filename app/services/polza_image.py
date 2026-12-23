@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
@@ -15,9 +16,22 @@ from app.ai import registry
 from app.database.models import MediaBillingJob, Provider
 from app.services import credits, limits, media_billing
 
-MODEL = 'bytedance/seedream-4'
-PROVIDER = 'mie'
-MAX_COST_RUB = Decimal('3')
+@dataclass(frozen=True)
+class ImageModel:
+    slug: str
+    label: str
+    provider: str
+    max_rub: Decimal
+    image_resolution: str | None = None
+
+
+# Консервативные верхние пределы тарифа: при повышении цены запрос блокируется.
+# Тарифы проверены в каталоге Polza, но работоспособность не проверена платным запросом.
+MODELS = {
+    'z': ImageModel('tongyi-mai/z-image', 'Z-Image', 'mie', Decimal('1.40')),
+    'seed': ImageModel('bytedance/seedream-4', 'Seedream 4', 'mie', Decimal('3'), '1K'),
+}
+DEFAULT_MODEL = 'z'
 MAX_RESPONSE_BYTES = 8_000_000
 BASE = 'https://polza.ai/api/v1'
 
@@ -26,21 +40,21 @@ class ImageError(Exception):
     pass
 
 
-def validate_catalog(body):
+def validate_catalog(body, model: ImageModel):
     """Только известный фиксированный тариф без дополнительных полей."""
-    if isinstance(body, dict) and body.get('id') == MODEL:
+    if isinstance(body, dict) and body.get('id') == model.slug:
         items = [body]
     else:
         items = body.get('data') if isinstance(body, dict) else None
     if not isinstance(items, list):
         raise ImageError('Каталог недоступен.')
-    entries = [item for item in items if isinstance(item, dict) and item.get('id') == MODEL]
+    entries = [item for item in items if isinstance(item, dict) and item.get('id') == model.slug]
     if len(entries) != 1 or entries[0].get('type') != 'image':
         raise ImageError('Модель отсутствует в каталоге.')
     providers = entries[0].get('providers')
     if not isinstance(providers, list):
         raise ImageError('Каталог не вернул список провайдеров.')
-    matches = [p for p in providers if isinstance(p, dict) and isinstance(p.get('name'), str) and p['name'].lower() == PROVIDER]
+    matches = [p for p in providers if isinstance(p, dict) and isinstance(p.get('name'), str) and p['name'].lower() == model.provider]
     if len(matches) != 1:
         raise ImageError('Поставщик модели недоступен.')
     p = matches[0].get('pricing')
@@ -50,7 +64,7 @@ def validate_catalog(body):
         raise ImageError('Обнаружена дополнительная тарификация.')
     try:
         price = Decimal(str(p.get('per_request')))
-        if not price.is_finite() or not Decimal('0') < price <= MAX_COST_RUB:
+        if not price.is_finite() or not Decimal('0') < price <= model.max_rub:
             raise ValueError
     except (InvalidOperation, ValueError, TypeError):
         raise ImageError('Цена отсутствует или выше лимита.') from None
@@ -123,21 +137,24 @@ async def get_key(session, settings):
     return key
 
 
-async def start(session, user, settings, prompt, job_id):
+async def start(session, user, settings, prompt, job_id, model_key=DEFAULT_MODEL):
     """Возвращает (статус, URL); все ошибки после отправки требуют сверки."""
+    model = MODELS.get(model_key) if isinstance(model_key, str) else None
+    if model is None:
+        raise ImageError('Модель недоступна.')
     if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 1000:
         raise ImageError('Описание должно содержать от 1 до 1000 символов.')
     key = await get_key(session, settings)
     headers = {'Authorization': 'Bearer ' + key}
     async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
         try:
-            catalog = await _json(client, 'GET', BASE + '/models/' + MODEL, headers=headers)
-            validate_catalog(catalog)
+            catalog = await _json(client, 'GET', BASE + '/models/' + model.slug, headers=headers)
+            validate_catalog(catalog, model)
         except (httpx.HTTPError, ImageError):
             raise ImageError('Не удалось подтвердить модель и цену в каталоге Polza. Запрос не отправлен.') from None
         try:
             await limits.reserve(session, user.telegram_id, limits.effective_plan(user, settings).value, 'image_gen')
-            created = await media_billing.reserve(session, job_id=job_id, user_id=user.telegram_id, kind='image', amount=media_billing.rub_to_nc(MAX_COST_RUB))
+            created = await media_billing.reserve(session, job_id=job_id, user_id=user.telegram_id, kind='image', amount=media_billing.rub_to_nc(model.max_rub))
             if not created:
                 await session.rollback()
                 raise ImageError('Задание с таким идентификатором уже существует.')
@@ -150,9 +167,12 @@ async def start(session, user, settings, prompt, job_id):
             raise ImageError('Недостаточно NC или исчерпан лимит генерации изображений.') from None
         # С этого момента второй POST не выполняется даже при таймауте/перезапуске.
         try:
+            inputs = {'prompt': prompt.strip(), 'aspect_ratio': '1:1', 'max_images': 1}
+            if model.image_resolution is not None:
+                inputs['image_resolution'] = model.image_resolution
             body = await _json(client, 'POST', BASE + '/media', headers=headers, json={
-                'model': MODEL, 'input': {'prompt': prompt.strip(), 'aspect_ratio': '1:1', 'image_resolution': '1K', 'max_images': 1},
-                'async': True, 'provider': {'only': [PROVIDER], 'allow_fallbacks': False, 'max_price': {'request': float(MAX_COST_RUB)}},
+                'model': model.slug, 'input': inputs,
+                'async': True, 'provider': {'only': [model.provider], 'allow_fallbacks': False, 'max_price': {'request': float(model.max_rub)}},
             })
             provider_id = body.get('id')
             if not isinstance(provider_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', provider_id):

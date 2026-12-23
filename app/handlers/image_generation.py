@@ -19,7 +19,7 @@ from app.services import media_billing, polza_image
 from app.services.message_cleanup import preserve_ai_response
 
 router = Router(name='image_generation')
-_pending: dict[int, tuple[str, float, str]] = {}
+_pending: dict[int, tuple[str, float, str, str | None]] = {}
 _locks: dict[int, asyncio.Lock] = {}
 _tracking: dict[str, SimpleNamespace] = {}
 POLL_INTERVAL = 5
@@ -49,18 +49,55 @@ async def image_command(message: Message, session, user, settings):
         await message.answer('Использование: /image описание изображения (от 1 до 1000 символов).')
         return
     token = secrets.token_urlsafe(12)
-    _pending[user.telegram_id] = (token, time.monotonic() + 120, prompt)
+    _pending[user.telegram_id] = (token, time.monotonic() + 120, prompt, None)
     from app.services.display_currency import format_balance
-    reserve = await format_balance(session, user.telegram_id, media_billing.rub_to_nc(polza_image.MAX_COST_RUB))
     b = InlineKeyboardBuilder()
-    b.button(text='▶️ Подтвердить одно изображение', callback_data='ig:start:' + token)
+    reserves = []
+    for key, model in polza_image.MODELS.items():
+        amount = await format_balance(session, user.telegram_id, media_billing.rub_to_nc(model.max_rub))
+        reserves.append(f'• {escape(model.label)}: резерв {escape(amount)}')
+        label = '💰 Z-Image — дешевле' if key == polza_image.DEFAULT_MODEL else model.label
+        b.button(text=label, callback_data=f'ig:model:{token}:{key}')
     b.button(text='Отмена', callback_data='ig:cancel:' + token)
     b.adjust(1)
-    await message.answer('🎨 <b>Бета: одно изображение</b>\n\n'
-        'Описание будет отправлено в Polza и её поставщику. Модель Seedream 4, размер 1K, без автоматических повторов. '
-        f'Резерв: {escape(reserve)}. Каталог проверяется перед отправкой. '
-        'Стоимость у провайдера может отличаться; при обрыве или неизвестной стоимости резерв остаётся до ручной проверки. '
-        'Кнопка действует 2 минуты.', reply_markup=b.as_markup(), parse_mode='HTML')
+    await message.answer('🎨 <b>Выберите модель для одного изображения</b>\n\n'
+        + '\n'.join(reserves) + '\n\n'
+        'Это размеры резерва, не гарантия итоговой цены. Каталог проверяется перед отправкой. '
+        'Пока ничего не отправлено; после выбора потребуется подтверждение. Выбор действует 2 минуты.',
+        reply_markup=b.as_markup(), parse_mode='HTML')
+
+
+@router.callback_query(F.data.regexp(r'^ig:model:[A-Za-z0-9_-]{16}:(z|seed)$'))
+async def image_model(callback: CallbackQuery, session, user, settings):
+    if not _owner_private(callback, user, settings):
+        await callback.answer('Нет доступа.', show_alert=True)
+        return
+    _, _, token, model_key = callback.data.split(':')
+    pending = _pending.get(user.telegram_id)
+    if not pending or pending[0] != token or pending[1] < time.monotonic() or pending[3] is not None:
+        await callback.answer('Выбор истёк или уже использован. Отправьте /image заново.', show_alert=True)
+        return
+    model = polza_image.MODELS.get(model_key)
+    if model is None:
+        await callback.answer('Модель недоступна.', show_alert=True)
+        return
+    # Новый токен не позволяет старому подтверждению оплатить другую модель.
+    confirm_token = secrets.token_urlsafe(12)
+    _pending[user.telegram_id] = (confirm_token, pending[1], pending[2], model_key)
+    from app.services.display_currency import format_balance
+    reserve = await format_balance(session, user.telegram_id, media_billing.rub_to_nc(model.max_rub))
+    b = InlineKeyboardBuilder()
+    b.button(text='▶️ Подтвердить одно изображение', callback_data='ig:start:' + confirm_token)
+    b.button(text='Отмена', callback_data='ig:cancel:' + confirm_token)
+    b.adjust(1)
+    await callback.answer()
+    await callback.message.answer(
+        f'🎨 <b>{escape(model.label)}</b>\n\n'
+        'Описание будет отправлено в Polza и её поставщику. '
+        f'Резерв: {escape(reserve)}. Перед отправкой проверяется актуальный тариф выбранной модели. '
+        'Автоматических повторов генерации нет. При обрыве или неизвестной стоимости резерв останется до ручной сверки. '
+        'Стоимость у провайдера может отличаться; подтверждение действует до истечения исходных 2 минут.',
+        reply_markup=b.as_markup(), parse_mode='HTML')
 
 
 @router.callback_query(F.data.regexp(r'^ig:cancel:[A-Za-z0-9_-]{16}$'))
@@ -85,7 +122,8 @@ async def image_start(callback: CallbackQuery, session, user, settings):
         return
     token = callback.data.rsplit(':', 1)[1]
     pending = _pending.get(user.telegram_id)
-    if not pending or pending[0] != token or pending[1] < time.monotonic():
+    if (not pending or pending[0] != token or pending[1] < time.monotonic()
+            or pending[3] not in polza_image.MODELS):
         await callback.answer('Подтверждение истекло или уже использовано.', show_alert=True)
         return
     lock = _locks.setdefault(user.telegram_id, asyncio.Lock())
@@ -97,7 +135,7 @@ async def image_start(callback: CallbackQuery, session, user, settings):
     await callback.answer('Отправляю одно задание…')
     async with lock:
         try:
-            status, url = await polza_image.start(session, user, settings, pending[2], job_id)
+            status, url = await polza_image.start(session, user, settings, pending[2], job_id, model_key=pending[3])
         except polza_image.ImageError as exc:
             await callback.message.answer(str(exc), reply_markup=result_kb(job_id))
             return
